@@ -32,6 +32,7 @@ use crate::{
     },
     ticket::PairingTicket,
     trust::{Peer, TrustStore},
+    workspace::Workspace,
 };
 
 /// How long a pairing link works.
@@ -74,6 +75,10 @@ pub enum Event {
     Clipboard {
         from: String,
         text: String,
+    },
+    Workspace {
+        from: String,
+        workspace: Workspace,
     },
 }
 
@@ -246,6 +251,15 @@ impl Node {
                 s.outbox.try_send(message).is_ok()
             })
             .count()
+    }
+
+    /// Sends browser tabs to one device.
+    pub fn send_workspace(&self, id: EndpointId, workspace: Workspace) -> Result<()> {
+        workspace.check()?;
+        lock(&self.0.sessions)
+            .get(&id)
+            .and_then(|s| s.outbox.try_send(Message::Workspace { workspace }).ok())
+            .context("that device is offline")
     }
 
     pub async fn shutdown(&self) {
@@ -450,6 +464,12 @@ impl Node {
                         self.emit(Event::Clipboard {
                             from: name.clone(),
                             text,
+                        });
+                    }
+                    Message::Workspace { workspace } if workspace.check().is_ok() => {
+                        self.emit(Event::Workspace {
+                            from: name.clone(),
+                            workspace,
                         });
                     }
                     _ => {}

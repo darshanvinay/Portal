@@ -7,6 +7,8 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::workspace::Workspace;
+
 /// Used once, to introduce two devices.
 pub const PAIR_ALPN: &[u8] = b"portal/pair/1";
 /// Used between devices that already trust each other.
@@ -40,6 +42,9 @@ pub enum Message {
     },
     Clipboard {
         text: String,
+    },
+    Workspace {
+        workspace: Workspace,
     },
     /// A message from a newer version of Portal. It is ignored.
     #[serde(other)]
