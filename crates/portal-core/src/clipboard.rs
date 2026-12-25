@@ -45,6 +45,59 @@ impl EchoFilter {
     }
 }
 
+/// Formats that apps add to say "this is a secret" or "this is temporary".
+/// macOS: <https://nspasteboard.org>. Windows: "Clipboard Formats" on Microsoft Learn.
+const PRIVATE_FORMATS: &[&str] = &[
+    "org.nspasteboard.ConcealedType",
+    "org.nspasteboard.TransientType",
+    "com.agilebits.onepassword",
+    "de.petermaurer.TransientPasteboardType",
+    "com.typeit4me.clipping",
+    "Pasteboard generator type",
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "Clipboard Viewer Ignore",
+    "x-kde-passwordManagerHint",
+];
+
+/// Windows formats that mean "private" when their value is zero.
+const PRIVATE_IF_ZERO: &[&str] = &["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"];
+
+fn is_private(clipboard: &ClipboardContext) -> bool {
+    let has = |format: &str| clipboard.has(ContentFormat::Other(format.into()));
+    if PRIVATE_FORMATS.iter().any(|f| has(f)) {
+        return true;
+    }
+    PRIVATE_IF_ZERO.iter().any(|f| {
+        // If the value can't be read, assume the text is private.
+        has(f)
+            && clipboard
+                .get_buffer(f)
+                .map_or(true, |v| v.iter().all(|byte| *byte == 0))
+    })
+}
+
+/// Reads the clipboard's text, unless it is private, empty or too long.
+fn read_shareable(clipboard: &ClipboardContext) -> Option<String> {
+    if !clipboard.has(ContentFormat::Text) || is_private(clipboard) {
+        return None;
+    }
+    let text = clipboard.get_text().ok()?;
+    // Checked again in case a secret was copied between the check and the read.
+    // A pairing link is a secret too, so it must not go to other devices.
+    if text.is_empty()
+        || text.len() > MAX_TEXT
+        || text.trim_start().starts_with(ticket::PREFIX)
+        || is_private(clipboard)
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn open() -> Result<ClipboardContext> {
+    ClipboardContext::new().map_err(|e| anyhow!("the clipboard is unavailable: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
