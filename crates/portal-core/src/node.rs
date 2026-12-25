@@ -5,7 +5,7 @@
 
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -14,7 +14,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey,
-    endpoint::{Connection, RecvStream, SendStream, VarInt, presets},
+    endpoint::{
+        BindOpts, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
+    },
 };
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -37,7 +39,10 @@ pub const LINK_LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// How long the user has to approve a device.
 const APPROVAL_TIME: Duration = Duration::from_secs(120);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+/// A device that has been silent this long is offline. iroh sends a heartbeat
+/// every few seconds, so this allows for a couple of lost ones.
+const SILENCE_LIMIT: Duration = Duration::from_secs(15);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 const CLOSE_DONE: VarInt = VarInt::from_u32(0);
 const CLOSE_REFUSED: VarInt = VarInt::from_u32(1);
@@ -105,25 +110,14 @@ struct Session {
 
 impl Node {
     pub async fn start(config: Config) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
-        let builder = match config.network {
-            Network::Internet => Endpoint::builder(presets::N0),
-            Network::Only(addr) => Endpoint::builder(presets::Minimal)
-                .relay_mode(RelayMode::Disabled)
-                .clear_ip_transports()
-                .bind_addr(addr)?,
-        };
-        let endpoint = builder
-            .secret_key(config.key)
-            .alpns(vec![PAIR_ALPN.to_vec(), SYNC_ALPN.to_vec()])
-            .bind()
-            .await
-            .context("could not open a network connection")?;
+        let trust = TrustStore::open(&config.trust_db)?;
+        let endpoint = open_endpoint(&config, &trust).await?;
 
         let (events, receiver) = mpsc::unbounded_channel();
         let node = Self(Arc::new(Inner {
             endpoint,
             name: clean_name(&config.name),
-            trust: TrustStore::open(&config.trust_db)?,
+            trust,
             events,
             offer: Mutex::default(),
             sessions: Mutex::default(),
@@ -132,6 +126,12 @@ impl Node {
         tokio::spawn(node.clone().accept_loop());
         for peer in node.0.trust.all()? {
             node.keep_connected(peer.id);
+            // If this device isn't the caller, the other one may not have
+            // noticed the restart yet, so greet it once.
+            if node.id() > peer.id {
+                let node = node.clone();
+                tokio::spawn(async move { node.dial(peer.id).await });
+            }
         }
         Ok((node, receiver))
     }
@@ -480,6 +480,52 @@ impl Node {
         self.emit(Event::PeersChanged);
         Ok(())
     }
+}
+
+async fn open_endpoint(config: &Config, trust: &TrustStore) -> Result<Endpoint> {
+    let transport = QuicTransportConfig::builder()
+        .max_idle_timeout(Some(SILENCE_LIMIT.try_into()?))
+        .build();
+    let configure = |builder: iroh::endpoint::Builder| {
+        builder
+            .secret_key(config.key.clone())
+            .alpns(vec![PAIR_ALPN.to_vec(), SYNC_ALPN.to_vec()])
+            .transport_config(transport.clone())
+    };
+    if let Network::Only(addr) = config.network {
+        let builder = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr(addr)?;
+        return configure(builder)
+            .bind()
+            .await
+            .context("could not open a network connection");
+    }
+
+    // Reuse the last port, so that devices on the same network can find this
+    // one again after a restart, even without internet access.
+    if let Some(port) = trust.port()? {
+        let builder = Endpoint::builder(presets::N0)
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port))?
+            // Some computers have IPv6 turned off.
+            .bind_addr_with_opts(
+                (Ipv6Addr::UNSPECIFIED, port),
+                BindOpts::default().set_is_required(false),
+            )?;
+        match configure(builder).bind().await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(e) => tracing::info!("port {port} is unavailable, using another: {e:#}"),
+        }
+    }
+    let endpoint = configure(Endpoint::builder(presets::N0))
+        .bind()
+        .await
+        .context("could not open a network connection")?;
+    if let Some(addr) = endpoint.bound_sockets().iter().find(|a| a.is_ipv4()) {
+        trust.set_port(addr.port())?;
+    }
+    Ok(endpoint)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
