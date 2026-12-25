@@ -75,6 +75,25 @@ section.request {
   width: 100%;
 }
 
+.workspace {
+  display: grid;
+  gap: 8px;
+}
+.workspace + .workspace {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.titles {
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+ol {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+}
+
 .row {
   display: flex;
   align-items: center;

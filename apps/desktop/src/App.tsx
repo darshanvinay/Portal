@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Clipboard } from "./Clipboard";
 import { Devices } from "./Devices";
 import { PairDevice } from "./PairDevice";
+import { Tabs } from "./Tabs";
 import { portal, type Snapshot } from "./portal";
 
 export function App() {
@@ -56,6 +57,9 @@ export function App() {
             state.devices.length > 0 ? () => setPairing(false) : undefined
           }
         />
+      )}
+      {(state.devices.length > 0 || state.workspaces.length > 0) && (
+        <Tabs state={state} />
       )}
       {state.devices.length > 0 && <Clipboard state={state} />}
     </main>

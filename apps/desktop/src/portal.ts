@@ -12,6 +12,19 @@ export type Device = {
 
 export type Clip = { id: number; text: string; from: string | null };
 
+export type Workspace = {
+  id: number;
+  from: string;
+  status:
+    | { kind: "new" | "waiting_for_chrome" | "opening" }
+    | { kind: "failed"; error: string };
+  tabs: number;
+  windows: number;
+  /** Names of the tab groups that have one. */
+  groups: string[];
+  titles: string[];
+};
+
 export type Snapshot = {
   /** Set if Portal could not start. */
   error: string | null;
@@ -24,6 +37,9 @@ export type Snapshot = {
   /** Set if clipboard sync is not working. */
   clipboardError: string | null;
   clips: Clip[];
+  /** Whether the Chrome extension is connected. */
+  chromeConnected: boolean;
+  workspaces: Workspace[];
 };
 
 export const portal = {
@@ -37,6 +53,9 @@ export const portal = {
   removeDevice: (id: string) => invoke<void>("remove_device", { id }),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
   clearHistory: () => invoke<void>("clear_history"),
+  setUpChrome: () => invoke<void>("set_up_chrome"),
+  openWorkspace: (id: number) => invoke<void>("open_workspace", { id }),
+  dismissWorkspace: (id: number) => invoke<void>("dismiss_workspace", { id }),
   /** Calls `fn` whenever a new snapshot is worth fetching. */
   onChange: (fn: () => void) => listen("changed", fn),
 };
