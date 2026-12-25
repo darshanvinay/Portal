@@ -119,3 +119,76 @@ async function capture(windowId) {
   }
   return { workspace: { windows }, skipped };
 }
+
+// --- Opening tabs ---
+
+async function open(workspace) {
+  for (const window of workspace.windows) await openWindow(window);
+}
+
+async function openWindow({ tabs, groups }) {
+  const [first, ...rest] = tabs;
+  const window = await chrome.windows.create({ url: first.url, focused: true });
+  const firstTab = window.tabs[0];
+  if (first.pinned) await chrome.tabs.update(firstTab.id, { pinned: true });
+  const members = groups.map(() => []);
+  if (first.group !== null) members[first.group].push(firstTab.id);
+
+  const unload = tabs.length > KEEP_LOADED;
+  for (let i = 0; i < rest.length; i += BATCH) {
+    const opened = [];
+    // One at a time, because the order of the tabs matters.
+    for (const tab of rest.slice(i, i + BATCH)) {
+      const { id } = await chrome.tabs.create({
+        windowId: window.id,
+        url: tab.url,
+        pinned: tab.pinned,
+        active: false,
+      });
+      if (tab.group !== null) members[tab.group].push(id);
+      opened.push(id);
+    }
+    if (i + BATCH < rest.length || unload) await Promise.all(opened.map(loaded));
+    if (!unload) continue;
+    for (const id of opened) {
+      const kept = await chrome.tabs.discard(id).catch(() => null);
+      // Older versions of Chrome give an unloaded tab a new ID.
+      if (kept && kept.id !== id) {
+        for (const list of members) {
+          const at = list.indexOf(id);
+          if (at >= 0) list[at] = kept.id;
+        }
+      }
+    }
+  }
+
+  for (const [i, tabIds] of members.entries()) {
+    if (tabIds.length === 0) continue;
+    const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId: window.id } });
+    const { title, color, collapsed } = groups[i];
+    await chrome.tabGroups.update(groupId, { title, color, collapsed });
+  }
+}
+
+/** Waits until a tab has loaded, been closed, or taken too long. */
+function loaded(id) {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(updated);
+      chrome.tabs.onRemoved.removeListener(removed);
+      resolve();
+    };
+    const updated = (tabId, change) => {
+      if (tabId === id && change.status === "complete") finish();
+    };
+    const removed = (tabId) => {
+      if (tabId === id) finish();
+    };
+    const timer = setTimeout(finish, LOAD_TIMEOUT);
+    chrome.tabs.onUpdated.addListener(updated);
+    chrome.tabs.onRemoved.addListener(removed);
+    // It may have finished before we started listening.
+    chrome.tabs.get(id).then((tab) => tab.status === "complete" && finish(), finish);
+  });
+}
