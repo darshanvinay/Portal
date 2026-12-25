@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
         working-directory: apps/desktop
-      - run: cargo test -p portal-core
+      - run: cargo test -p portal-core -- --include-ignored
       - run: npx tauri build ${{ matrix.args }}
         working-directory: apps/desktop
       # The build above creates the web files that the app's own code embeds.

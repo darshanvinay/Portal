@@ -185,4 +185,37 @@ mod tests {
         assert!(filter.copied_here("two"));
         assert!(filter.copied_here("one"));
     }
+
+    /// Uses this computer's real clipboard, and replaces what is on it.
+    /// Run with `cargo test -p portal-core -- --include-ignored`.
+    #[test]
+    #[ignore = "replaces what is on the clipboard"]
+    fn private_text_is_never_read() {
+        let clipboard = open().unwrap();
+        let copy = |text: &str, marker: Option<(&str, u32)>| {
+            let mut contents = vec![ClipboardContent::Text(text.into())];
+            if let Some((format, value)) = marker {
+                let value = value.to_le_bytes().to_vec();
+                contents.push(ClipboardContent::Other(format.into(), value));
+            }
+            clipboard.set(contents).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(clipboard.get_text().unwrap(), text);
+            read_shareable(&clipboard)
+        };
+
+        assert_eq!(copy("hello", None).as_deref(), Some("hello"));
+        for format in PRIVATE_FORMATS {
+            assert_eq!(copy("password", Some((format, 1))), None, "{format}");
+        }
+        for format in PRIVATE_IF_ZERO {
+            assert_eq!(copy("password", Some((format, 0))), None, "{format}");
+            assert!(copy("fine", Some((format, 1))).is_some(), "{format}");
+        }
+        let link = format!("{}abc", ticket::PREFIX);
+        assert_eq!(copy(&link, None), None);
+
+        write("from another device").unwrap();
+        assert_eq!(clipboard.get_text().unwrap(), "from another device");
+    }
 }
