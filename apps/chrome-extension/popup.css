@@ -1,0 +1,50 @@
+:root {
+  color-scheme: light dark;
+  --line: light-dark(#dcdcd7, #3a3d41);
+  --quiet: light-dark(#666a6f, #a0a4a9);
+  --accent: light-dark(#1f5fbf, #7fb0ff);
+  --on-accent: light-dark(#ffffff, #10203a);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+body {
+  width: 260px;
+  margin: 0;
+  padding: 16px;
+}
+h1 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+fieldset {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  gap: 16px;
+}
+#devices {
+  display: grid;
+  gap: 8px;
+}
+button {
+  font: inherit;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+}
+button:disabled {
+  background: none;
+  border-color: var(--line);
+  color: var(--quiet);
+  cursor: default;
+}
+p {
+  margin: 12px 0 0;
+  color: var(--quiet);
+}
+p:empty {
+  display: none;
+}
