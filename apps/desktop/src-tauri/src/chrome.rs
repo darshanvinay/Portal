@@ -216,3 +216,92 @@ pub fn devices(app: &AppHandle) -> ToChrome {
     }
 }
 
+// --- Setup ---
+
+/// Tells Chrome how to start the bridge. Runs at every launch, because the app
+/// may have moved.
+pub fn register(profile: &str) -> Result<()> {
+    let manifest = serde_json::json!({
+        "name": HOST,
+        "description": "Connects Chrome to Portal",
+        "path": std::env::current_exe()?,
+        "type": "stdio",
+        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+    });
+    let manifest = serde_json::to_vec_pretty(&manifest)?;
+    let file = format!("{HOST}.json");
+
+    #[cfg(windows)]
+    {
+        let path = data_dir(profile)?.join(file);
+        std::fs::write(&path, manifest)?;
+        let current_user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let (key, _) = current_user.create_subkey(format!(
+            r"Software\Google\Chrome\NativeMessagingHosts\{HOST}"
+        ))?;
+        key.set_value("", &path.as_os_str())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = profile;
+        let config = dirs::config_dir().context("no settings folder")?;
+        let browsers: &[&str] = if cfg!(target_os = "macos") {
+            &["Google/Chrome"]
+        } else {
+            &["google-chrome", "chromium"]
+        };
+        for browser in browsers {
+            let dir = config.join(browser).join("NativeMessagingHosts");
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(&file), &manifest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the extension to a folder that stays put when the app is updated or
+/// moved, and returns that folder.
+pub fn install_extension(app: &AppHandle) -> Result<PathBuf> {
+    let from = app.path().resource_dir()?.join("chrome-extension");
+    let to = app.path().app_data_dir()?.join("Portal for Chrome");
+    copy_dir(&from, &to).context("could not copy the extension")?;
+    Ok(to)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Opens Chrome. Its extension then connects by itself.
+pub fn launch() -> Result<()> {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.args(["-a", "Google Chrome"]);
+        c
+    } else if cfg!(windows) {
+        // `start` finds Chrome wherever it is installed.
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", "chrome"]);
+        c
+    } else {
+        std::process::Command::new("google-chrome")
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn().context("could not open Chrome")?;
+    Ok(())
+}
