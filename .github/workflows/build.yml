@@ -17,7 +17,9 @@ jobs:
       matrix:
         include:
           - name: Mac
-            os: macos-latest
+            # GitHub often has no free Apple silicon Macs. An Intel one builds the
+            # same app, which runs on both kinds.
+            os: macos-15-intel
             args: --target universal-apple-darwin --bundles app,dmg
             targets: x86_64-apple-darwin,aarch64-apple-darwin
             program: target/universal-apple-darwin/release/bundle/macos/Portal.app/Contents/MacOS/portal-desktop
