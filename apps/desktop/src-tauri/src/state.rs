@@ -144,6 +144,41 @@ async fn clear_abandoned_request(app: AppHandle) {
     }
 }
 
+/// The user copied text on this device.
+fn copied_here(app: &AppHandle, text: String) {
+    let portal = app.state::<Portal>();
+    let wanted = portal.echo.copied_here(&text);
+    let node = {
+        let mut inner = portal.lock();
+        if !wanted || inner.paused {
+            return;
+        }
+        inner.remember(text.clone(), None);
+        inner.node.clone()
+    };
+    if let Some(node) = node {
+        node.send_clipboard(&text);
+    }
+    changed(app);
+}
+
+/// Text arrived from another device.
+async fn arrived(app: &AppHandle, from: String, text: String) {
+    let portal = app.state::<Portal>();
+    if portal.lock().paused || !portal.echo.arrived(&text) {
+        return;
+    }
+    let to_write = text.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || clipboard::write(&to_write)).await;
+    let mut inner = portal.lock();
+    inner.clipboard_error = match result {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(format!("Could not paste from {from}: {e:#}")),
+        Err(e) => Some(e.to_string()),
+    };
+    inner.remember(text, Some(from));
+}
+
 fn device_name() -> String {
     let name = gethostname::gethostname().to_string_lossy().into_owned();
     name.strip_suffix(".local")
