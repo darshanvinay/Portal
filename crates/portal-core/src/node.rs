@@ -156,6 +156,83 @@ impl Node {
             .collect())
     }
 
+    /// Creates a pairing link. Any earlier link stops working.
+    pub async fn create_link(&self) -> Result<String> {
+        // Waiting for a relay makes the link work from other networks. Without
+        // internet access, the link still works on this network.
+        let _ = timeout(Duration::from_secs(5), self.0.endpoint.online()).await;
+        let mut secret = [0; 16];
+        getrandom::fill(&mut secret).map_err(|e| anyhow!("no secure random numbers: {e}"))?;
+        *lock(&self.0.offer) = Some(Offer {
+            secret,
+            expires: Instant::now() + LINK_LIFETIME,
+        });
+        Ok(PairingTicket {
+            addr: self.0.endpoint.addr(),
+            secret,
+        }
+        .to_link())
+    }
+
+    pub fn cancel_link(&self) {
+        *lock(&self.0.offer) = None;
+    }
+
+    /// Pairs with the device that made `link`. Returns that device's name once
+    /// its user has approved.
+    pub async fn pair(&self, link: &str) -> Result<String> {
+        let ticket = PairingTicket::from_link(link)?;
+        let id = ticket.addr.id;
+        ensure!(id != self.id(), "this link was made on this device");
+
+        let conn = timeout(
+            NETWORK_TIMEOUT,
+            self.0.endpoint.connect(ticket.addr.clone(), PAIR_ALPN),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .context("could not reach the other device. Check that Portal is open on it")?;
+
+        let exchange = async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            let request = PairRequest {
+                secret: ticket.secret,
+                name: self.0.name.clone(),
+                addr: self.0.endpoint.addr(),
+            };
+            write_frame(&mut send, &request).await?;
+            read_frame::<PairResponse>(&mut recv).await
+        };
+        let response = timeout(APPROVAL_TIME + NETWORK_TIMEOUT, exchange)
+            .await
+            .context("the other device did not answer")?
+            .context("this link has expired or was already used")?;
+        conn.close(CLOSE_DONE, b"done");
+
+        match response {
+            PairResponse::Accepted { name } => {
+                let name = clean_name(&name);
+                self.trust(id, &name, &ticket.addr)?;
+                Ok(name)
+            }
+            PairResponse::Rejected => bail!("the other device declined"),
+        }
+    }
+
+    /// Stops trusting a device and disconnects it at once.
+    pub fn remove(&self, id: EndpointId) -> Result<()> {
+        self.0.trust.remove(id)?;
+        if let Some(dialer) = lock(&self.0.dialers).remove(&id) {
+            dialer.abort();
+        }
+        if let Some(session) = lock(&self.0.sessions).remove(&id) {
+            session.conn.close(CLOSE_REFUSED, b"removed");
+        }
+        self.emit(Event::PeersChanged);
+        Ok(())
+    }
+
     pub async fn shutdown(&self) {
         for (_, dialer) in lock(&self.0.dialers).drain() {
             dialer.abort();
@@ -166,6 +243,84 @@ impl Node {
     fn emit(&self, event: Event) {
         // This fails only while the app is closing.
         let _ = self.0.events.send(event);
+    }
+
+    fn trust(&self, id: EndpointId, name: &str, addr: &EndpointAddr) -> Result<()> {
+        self.0.trust.add(id, name, addr)?;
+        self.keep_connected(id);
+        self.emit(Event::PeersChanged);
+        Ok(())
+    }
+
+    async fn accept_loop(self) {
+        while let Some(incoming) = self.0.endpoint.accept().await {
+            let node = self.clone();
+            tokio::spawn(async move {
+                let conn = match timeout(NETWORK_TIMEOUT, async { incoming.await }).await {
+                    Ok(Ok(conn)) => conn,
+                    _ => return,
+                };
+                let result = match conn.alpn() {
+                    PAIR_ALPN => node.answer_pairing(&conn).await,
+                    SYNC_ALPN => node.answer_sync(&conn).await,
+                    _ => Ok(()),
+                };
+                if let Err(e) = result {
+                    tracing::debug!("incoming connection ended: {e:#}");
+                }
+                conn.close(CLOSE_REFUSED, b"closed");
+            });
+        }
+    }
+
+    // --- Pairing ---
+
+    async fn answer_pairing(&self, conn: &Connection) -> Result<()> {
+        ensure!(lock(&self.0.offer).is_some(), "no pairing link is active");
+        let id = conn.remote_id();
+        let (mut send, request) = timeout(NETWORK_TIMEOUT, async {
+            let (send, mut recv) = conn.accept_bi().await?;
+            anyhow::Ok((send, read_frame::<PairRequest>(&mut recv).await?))
+        })
+        .await??;
+        ensure!(self.use_offer(&request.secret), "wrong or expired secret");
+
+        let name = clean_name(&request.name);
+        let (reply, answer) = oneshot::channel();
+        self.emit(Event::PairRequest {
+            id,
+            name: name.clone(),
+            reply,
+        });
+        let approved = matches!(timeout(APPROVAL_TIME, answer).await, Ok(Ok(true)));
+
+        let response = if approved {
+            // Use the ID that the connection proved, not the one in the message.
+            let addr = EndpointAddr::from_parts(id, request.addr.addrs);
+            self.trust(id, &name, &addr)?;
+            PairResponse::Accepted {
+                name: self.0.name.clone(),
+            }
+        } else {
+            PairResponse::Rejected
+        };
+        write_frame(&mut send, &response).await?;
+        send.finish()?;
+        // Let the other side read the answer before the connection closes.
+        let _ = timeout(NETWORK_TIMEOUT, conn.closed()).await;
+        Ok(())
+    }
+
+    /// Checks a secret against the current link, which then stops working.
+    fn use_offer(&self, secret: &[u8; 16]) -> bool {
+        let mut offer = lock(&self.0.offer);
+        let valid = offer
+            .as_ref()
+            .is_some_and(|o| Instant::now() < o.expires && bool::from(o.secret.ct_eq(secret)));
+        if valid {
+            *offer = None;
+        }
+        valid
     }
 }
 
