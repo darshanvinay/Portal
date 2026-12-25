@@ -1,0 +1,23 @@
+[package]
+name = "portal-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Portal's desktop app"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+anyhow = "1"
+gethostname = "1"
+portal-core = { path = "../../../crates/portal-core" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
