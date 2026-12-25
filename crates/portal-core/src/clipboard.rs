@@ -129,6 +129,11 @@ pub fn watch(on_text: impl FnMut(String) + Send + 'static) -> Result<()> {
     Ok(())
 }
 
+/// The clipboard's text, unless it is private or can't be read.
+pub fn current_text() -> Option<String> {
+    read_shareable(&open().ok()?)
+}
+
 /// Puts text from another device on the clipboard.
 pub fn write(text: &str) -> Result<()> {
     // Another app may hold the clipboard for a moment, so check and retry.
