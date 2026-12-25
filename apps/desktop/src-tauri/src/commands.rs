@@ -3,8 +3,12 @@
 use portal_core::{clipboard, node::Node};
 use serde::Serialize;
 use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 
-use crate::state::{Clip, Portal, changed};
+use crate::{
+    chrome,
+    state::{Clip, Portal, Status, changed},
+};
 
 type Reply<T> = Result<T, String>;
 
@@ -19,6 +23,20 @@ pub struct Snapshot {
     paused: bool,
     clipboard_error: Option<String>,
     clips: Vec<Clip>,
+    chrome_connected: bool,
+    workspaces: Vec<Workspace>,
+}
+
+/// Tabs from another device, summed up for display.
+#[derive(Serialize)]
+struct Workspace {
+    id: u64,
+    from: String,
+    status: Status,
+    tabs: usize,
+    windows: usize,
+    groups: Vec<String>,
+    titles: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -54,6 +72,27 @@ pub fn snapshot(portal: State<'_, Portal>) -> Reply<Snapshot> {
         paused: inner.paused(),
         clipboard_error: inner.clipboard_error.clone(),
         clips: inner.clips.iter().cloned().collect(),
+        chrome_connected: inner.chrome_connected(),
+        workspaces: inner
+            .workspaces
+            .iter()
+            .map(|w| Workspace {
+                id: w.id,
+                from: w.from.clone(),
+                status: w.status.clone(),
+                tabs: w.workspace.tabs().count(),
+                windows: w.workspace.windows.len(),
+                groups: (w.workspace.windows.iter())
+                    .flat_map(|w| &w.groups)
+                    .map(|g| g.title.clone())
+                    .filter(|title| !title.is_empty())
+                    .collect(),
+                titles: (w.workspace.tabs())
+                    .map(|t| if t.title.is_empty() { &t.url } else { &t.title })
+                    .cloned()
+                    .collect(),
+            })
+            .collect(),
     })
 }
 
@@ -114,6 +153,31 @@ pub async fn set_paused(app: AppHandle, portal: State<'_, Portal>, paused: bool)
 #[tauri::command]
 pub fn clear_history(app: AppHandle, portal: State<'_, Portal>) {
     portal.lock().clips.clear();
+    changed(&app);
+}
+
+/// Copies the extension to a folder and shows it, ready to drag into Chrome.
+#[tauri::command]
+pub fn set_up_chrome(app: AppHandle) -> Reply<()> {
+    let dir = chrome::install_extension(&app).map_err(show)?;
+    app.opener()
+        .reveal_item_in_dir(&dir)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_workspace(app: AppHandle, portal: State<'_, Portal>, id: u64) -> Reply<()> {
+    let needs_chrome = portal.lock().open_workspace(id);
+    changed(&app);
+    if needs_chrome {
+        chrome::launch().map_err(show)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn dismiss_workspace(app: AppHandle, portal: State<'_, Portal>, id: u64) {
+    portal.lock().workspaces.retain(|w| w.id != id);
     changed(&app);
 }
 

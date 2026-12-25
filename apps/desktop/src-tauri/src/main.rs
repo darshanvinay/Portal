@@ -1,6 +1,7 @@
 // Prevents an extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chrome;
 mod commands;
 mod state;
 
@@ -13,6 +14,15 @@ use tauri::{
 use state::Portal;
 
 fn main() {
+    // Chrome starts this same program to reach the running app.
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a.starts_with("chrome-extension://"))
+    {
+        chrome::run_bridge();
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -30,6 +40,7 @@ fn main() {
     }
 
     builder
+        .plugin(tauri_plugin_opener::init())
         .manage(Portal::default())
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
@@ -41,6 +52,9 @@ fn main() {
             commands::remove_device,
             commands::set_paused,
             commands::clear_history,
+            commands::set_up_chrome,
+            commands::open_workspace,
+            commands::dismiss_workspace,
         ])
         .setup(move |app| {
             build_tray(app.handle())?;
