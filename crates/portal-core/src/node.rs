@@ -233,6 +233,21 @@ impl Node {
         Ok(())
     }
 
+    /// Sends text to every online device, and returns how many that was.
+    /// Offline devices miss it: old text should not replace a clipboard later.
+    pub fn send_clipboard(&self, text: &str) -> usize {
+        if text.len() > MAX_TEXT {
+            return 0;
+        }
+        lock(&self.0.sessions)
+            .values()
+            .filter(|s| {
+                let message = Message::Clipboard { text: text.into() };
+                s.outbox.try_send(message).is_ok()
+            })
+            .count()
+    }
+
     pub async fn shutdown(&self) {
         for (_, dialer) in lock(&self.0.dialers).drain() {
             dialer.abort();
@@ -321,6 +336,149 @@ impl Node {
             *offer = None;
         }
         valid
+    }
+
+    // --- Connections between paired devices ---
+
+    /// Keeps a connection open to a paired device, if it is this device's job.
+    fn keep_connected(&self, id: EndpointId) {
+        if self.id() >= id {
+            return;
+        }
+        let node = self.clone();
+        let task = tokio::spawn(async move {
+            let mut delay = Duration::from_secs(1);
+            loop {
+                match node.dial(id).await {
+                    Ok(()) => delay = Duration::from_secs(1),
+                    Err(e) => {
+                        tracing::debug!("could not connect to {}: {e:#}", id.fmt_short());
+                        delay = (delay * 2).min(MAX_RETRY_DELAY);
+                    }
+                }
+                sleep(delay).await;
+            }
+        });
+        if let Some(old) = lock(&self.0.dialers).insert(id, task.abort_handle()) {
+            old.abort();
+        }
+    }
+
+    /// Connects, then runs until the connection ends. Returns an error only if
+    /// the devices never got as far as greeting each other.
+    async fn dial(&self, id: EndpointId) -> Result<()> {
+        let peer = self.0.trust.get(id)?.context("no longer paired")?;
+        let conn = timeout(
+            NETWORK_TIMEOUT,
+            self.0.endpoint.connect(peer.addr, SYNC_ALPN),
+        )
+        .await??;
+        let (send, recv, hello) = timeout(NETWORK_TIMEOUT, async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            write_frame(&mut send, &self.hello()).await?;
+            let hello = read_frame(&mut recv).await?;
+            anyhow::Ok((send, recv, hello))
+        })
+        .await??;
+        self.run_session(&conn, send, recv, hello).await
+    }
+
+    async fn answer_sync(&self, conn: &Connection) -> Result<()> {
+        // The check that keeps strangers out.
+        ensure!(
+            self.0.trust.get(conn.remote_id())?.is_some(),
+            "not a paired device"
+        );
+        let (send, recv, hello) = timeout(NETWORK_TIMEOUT, async {
+            let (mut send, mut recv) = conn.accept_bi().await?;
+            let hello = read_frame(&mut recv).await?;
+            write_frame(&mut send, &self.hello()).await?;
+            anyhow::Ok((send, recv, hello))
+        })
+        .await??;
+        self.run_session(conn, send, recv, hello).await
+    }
+
+    fn hello(&self) -> Message {
+        Message::Hello {
+            name: self.0.name.clone(),
+            addr: self.0.endpoint.addr(),
+        }
+    }
+
+    async fn run_session(
+        &self,
+        conn: &Connection,
+        mut send: SendStream,
+        mut recv: RecvStream,
+        hello: Message,
+    ) -> Result<()> {
+        let id = conn.remote_id();
+        let Message::Hello { name, addr } = hello else {
+            bail!("expected a greeting");
+        };
+        let name = clean_name(&name);
+        let addr = EndpointAddr::from_parts(id, addr.addrs);
+
+        let (outbox, mut queue) = mpsc::channel(16);
+        {
+            let mut sessions = lock(&self.0.sessions);
+            // Checked while holding the lock, so that `remove` can't run between
+            // the check and the insert and leave a removed device connected.
+            ensure!(self.0.trust.get(id)?.is_some(), "no longer paired");
+            let session = Session {
+                conn: conn.clone(),
+                outbox,
+            };
+            if let Some(old) = sessions.insert(id, session) {
+                old.conn.close(CLOSE_DONE, b"replaced");
+            }
+        }
+        self.0.trust.seen(id, &name, &addr, now())?;
+        self.emit(Event::PeersChanged);
+
+        let write = async {
+            while let Some(message) = queue.recv().await {
+                write_frame(&mut send, &message).await?;
+            }
+            anyhow::Ok(())
+        };
+        let read = async {
+            loop {
+                match read_frame(&mut recv).await? {
+                    Message::Clipboard { text } if text.len() <= MAX_TEXT => {
+                        self.emit(Event::Clipboard {
+                            from: name.clone(),
+                            text,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            #[allow(unreachable_code)]
+            anyhow::Ok(())
+        };
+        // Each half runs until the connection breaks, so whichever stops first
+        // ends the session.
+        let result: Result<()> = tokio::select! { r = write => r, r = read => r };
+        if let Err(e) = result {
+            tracing::debug!("session with {} ended: {e:#}", id.fmt_short());
+        }
+        conn.close(CLOSE_DONE, b"ended");
+
+        {
+            let mut sessions = lock(&self.0.sessions);
+            // A newer connection may have replaced this one.
+            if sessions
+                .get(&id)
+                .is_some_and(|s| s.conn.stable_id() == conn.stable_id())
+            {
+                sessions.remove(&id);
+            }
+        }
+        self.0.trust.seen(id, &name, &addr, now())?;
+        self.emit(Event::PeersChanged);
+        Ok(())
     }
 }
 
