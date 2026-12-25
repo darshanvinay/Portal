@@ -6,6 +6,7 @@ use iroh::{SecretKey, endpoint::presets};
 use portal_core::{
     node::{Config, Event, Network, Node},
     protocol::SYNC_ALPN,
+    workspace::{Tab, Window, Workspace},
 };
 use tempfile::TempDir;
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
@@ -134,6 +135,24 @@ async fn text_goes_both_ways_and_survives_restarts() {
     assert_eq!(pc.node.send_clipboard(&big), 1);
     assert_eq!(mac.received_text().await, big);
     assert_eq!(pc.node.send_clipboard(&(big + "x")), 0);
+
+    let tabs = Workspace {
+        windows: vec![Window {
+            tabs: vec![Tab {
+                url: "https://example.com/".into(),
+                ..Tab::default()
+            }],
+            groups: vec![],
+        }],
+    };
+    mac.node.send_workspace(pc.node.id(), tabs.clone()).unwrap();
+    let received = pc
+        .wait(|e| match e {
+            Event::Workspace { workspace, .. } => Some(workspace),
+            _ => None,
+        })
+        .await;
+    assert_eq!(received, tabs);
 
     // One of the two is the caller, so restart each in turn.
     mac.restart().await;
