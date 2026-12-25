@@ -27,7 +27,8 @@ impl TrustStore {
                 name      TEXT NOT NULL,
                 addr      TEXT NOT NULL,
                 last_seen INTEGER
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS network (port INTEGER NOT NULL);",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -77,6 +78,21 @@ impl TrustStore {
             .query_map([], read_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter().map(parse).collect()
+    }
+
+    /// The network port used last time, if any.
+    pub fn port(&self) -> Result<Option<u16>> {
+        let db = self.db();
+        Ok(db
+            .query_row("SELECT port FROM network", [], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn set_port(&self, port: u16) -> Result<()> {
+        self.db().execute_batch(&format!(
+            "BEGIN; DELETE FROM network; INSERT INTO network VALUES ({port}); COMMIT;"
+        ))?;
+        Ok(())
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
