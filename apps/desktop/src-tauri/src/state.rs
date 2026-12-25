@@ -4,7 +4,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -18,6 +18,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
 const MAX_CLIPS: usize = 25;
+/// A copy made while paused can be noticed only after sync resumes.
+const LATE_NOTICE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Portal {
@@ -31,7 +33,9 @@ pub struct Inner {
     pub error: Option<String>,
     pub clipboard_error: Option<String>,
     pub pair_request: Option<PairRequest>,
-    pub paused: bool,
+    paused: bool,
+    /// What was on the clipboard when sync resumed, and when that was.
+    resumed_with: Option<(String, Instant)>,
     /// Newest first. Kept in memory only, because it can hold private text.
     pub clips: VecDeque<Clip>,
     next_clip: u64,
@@ -57,6 +61,29 @@ impl Portal {
 }
 
 impl Inner {
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn pause(&mut self) {
+        self.paused = true;
+    }
+
+    /// `clipboard` is what is on the clipboard now. It was copied while paused,
+    /// so it must not be sent even if the change is noticed late.
+    pub fn resume(&mut self, clipboard: Option<String>) {
+        self.paused = false;
+        self.resumed_with = clipboard.map(|text| (text, Instant::now()));
+    }
+
+    fn copied_while_paused(&self, text: &str) -> bool {
+        self.paused
+            || self
+                .resumed_with
+                .as_ref()
+                .is_some_and(|(old, at)| old == text && at.elapsed() < LATE_NOTICE)
+    }
+
     fn remember(&mut self, text: String, from: Option<String>) {
         self.clips.retain(|c| c.text != text);
         self.next_clip += 1;
@@ -150,7 +177,7 @@ fn copied_here(app: &AppHandle, text: String) {
     let wanted = portal.echo.copied_here(&text);
     let node = {
         let mut inner = portal.lock();
-        if !wanted || inner.paused {
+        if !wanted || inner.copied_while_paused(&text) {
             return;
         }
         inner.remember(text.clone(), None);

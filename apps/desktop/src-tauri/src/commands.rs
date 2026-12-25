@@ -51,7 +51,7 @@ pub fn snapshot(portal: State<'_, Portal>) -> Reply<Snapshot> {
         name: node.name().into(),
         devices: devices.collect(),
         pair_request: inner.pair_request.as_ref().map(|r| r.name.clone()),
-        paused: inner.paused,
+        paused: inner.paused(),
         clipboard_error: inner.clipboard_error.clone(),
         clips: inner.clips.iter().cloned().collect(),
     })
@@ -98,9 +98,17 @@ pub fn remove_device(portal: State<'_, Portal>, id: String) -> Reply<()> {
 }
 
 #[tauri::command]
-pub fn set_paused(app: AppHandle, portal: State<'_, Portal>, paused: bool) {
-    portal.lock().paused = paused;
+pub async fn set_paused(app: AppHandle, portal: State<'_, Portal>, paused: bool) -> Reply<()> {
+    if paused {
+        portal.lock().pause();
+    } else {
+        let current = tauri::async_runtime::spawn_blocking(clipboard::current_text)
+            .await
+            .map_err(|e| e.to_string())?;
+        portal.lock().resume(current);
+    }
     changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
