@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Portal",
+  "version": "0.1.0",
+  "description": "Send your open tabs and tab groups to your other computers.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAhFzaphf5Hfhl1O1BhMBIR8iWxb44smGuGsKS5419ovWlwZhwBUC6L6eLTceQaYaJHtLTbkCaXZU/uMZaFFpfET6sD6YSFddwYfl+W1PetEksZ2E5lhm7bvwNT9v/LGWezC1XF4Coni9sso7CJR1VOJWs+PUZzpjD1jpn1nauAcDHHwwiG4ZCYbgOCNylaALkAHfOrs5vgKsPt7ytJgGm/ON32BqZh2nNKAtjmJOF4hY6ddpZy5CAx7vhvb6TYd+wp4Sbzjg06xxcB6Zn0t/b8AJm3C0QovRA8e3k+SplOG43vWC0rdIdwV8BH+qp78ToGcDMEugHh5obtlBadFsbkwIDAQAB",
+  "minimum_chrome_version": "116",
+  "icons": { "32": "icons/32x32.png", "128": "icons/128x128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "Send tabs with Portal" },
+  "background": { "service_worker": "worker.js" },
+  "permissions": ["tabs", "tabGroups", "nativeMessaging", "alarms"]
+}
