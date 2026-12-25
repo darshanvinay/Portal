@@ -50,3 +50,72 @@ chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 connect();
+
+// --- The popup ---
+
+function tellPopup() {
+  // Fails when the popup is closed, which is fine.
+  chrome.runtime.sendMessage({ type: "devices", devices }).catch(() => {});
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+  if (message.type === "hello") {
+    connect();
+    reply({ devices });
+  } else if (message.type === "send") {
+    send(message.device, message.windowId).then(reply);
+    return true; // The reply comes later
+  }
+});
+
+/** Returns `{ error }` or `{ sent, skipped }`. */
+async function send(device, windowId) {
+  const { workspace, skipped } = await capture(windowId);
+  const sent = workspace.windows.reduce((n, w) => n + w.tabs.length, 0);
+  if (sent === 0) return { error: "There are no web pages to send." };
+  if (!port) return { error: "Portal isn't running." };
+  const request = nextRequest++;
+  const error = await new Promise((answer) => {
+    waiting.set(request, answer);
+    port.postMessage({ type: "send", request, device, workspace });
+  });
+  return error ? { error } : { sent, skipped };
+}
+
+// --- Collecting tabs ---
+
+/** Collects one window, or every normal window if `windowId` is null. */
+async function capture(windowId) {
+  const all = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
+  let skipped = 0;
+  const windows = [];
+  for (const window of all) {
+    // Incognito tabs never leave this computer.
+    if (window.incognito || (windowId !== null && window.id !== windowId)) continue;
+    const chromeGroups = await chrome.tabGroups.query({ windowId: window.id });
+    const groups = [];
+    const position = new Map();
+    const tabs = [];
+    for (const tab of window.tabs) {
+      const url = tab.pendingUrl || tab.url || "";
+      // Chrome's own pages and local files can't be opened elsewhere.
+      if (!/^https?:\/\//.test(url)) {
+        if (!url.startsWith("chrome://newtab")) skipped++;
+        continue;
+      }
+      const group = chromeGroups.find((g) => g.id === tab.groupId);
+      if (group && !position.has(group.id)) {
+        position.set(group.id, groups.length);
+        groups.push({ title: group.title ?? "", color: group.color, collapsed: group.collapsed });
+      }
+      tabs.push({
+        url,
+        title: tab.title ?? "",
+        pinned: tab.pinned,
+        group: group ? position.get(group.id) : null,
+      });
+    }
+    if (tabs.length > 0) windows.push({ tabs, groups });
+  }
+  return { workspace: { windows }, skipped };
+}
