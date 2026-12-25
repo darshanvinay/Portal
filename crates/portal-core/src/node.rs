@@ -103,6 +103,72 @@ struct Session {
     outbox: mpsc::Sender<Message>,
 }
 
+impl Node {
+    pub async fn start(config: Config) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        let builder = match config.network {
+            Network::Internet => Endpoint::builder(presets::N0),
+            Network::Only(addr) => Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr(addr)?,
+        };
+        let endpoint = builder
+            .secret_key(config.key)
+            .alpns(vec![PAIR_ALPN.to_vec(), SYNC_ALPN.to_vec()])
+            .bind()
+            .await
+            .context("could not open a network connection")?;
+
+        let (events, receiver) = mpsc::unbounded_channel();
+        let node = Self(Arc::new(Inner {
+            endpoint,
+            name: clean_name(&config.name),
+            trust: TrustStore::open(&config.trust_db)?,
+            events,
+            offer: Mutex::default(),
+            sessions: Mutex::default(),
+            dialers: Mutex::default(),
+        }));
+        tokio::spawn(node.clone().accept_loop());
+        for peer in node.0.trust.all()? {
+            node.keep_connected(peer.id);
+        }
+        Ok((node, receiver))
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.0.endpoint.id()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    pub fn peers(&self) -> Result<Vec<PeerStatus>> {
+        let peers = self.0.trust.all()?;
+        let sessions = lock(&self.0.sessions);
+        Ok(peers
+            .into_iter()
+            .map(|peer| PeerStatus {
+                online: sessions.contains_key(&peer.id),
+                peer,
+            })
+            .collect())
+    }
+
+    pub async fn shutdown(&self) {
+        for (_, dialer) in lock(&self.0.dialers).drain() {
+            dialer.abort();
+        }
+        self.0.endpoint.close().await;
+    }
+
+    fn emit(&self, event: Event) {
+        // This fails only while the app is closing.
+        let _ = self.0.events.send(event);
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("lock poisoned")
 }
