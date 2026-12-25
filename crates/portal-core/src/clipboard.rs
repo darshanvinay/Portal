@@ -94,6 +94,68 @@ fn read_shareable(clipboard: &ClipboardContext) -> Option<String> {
     Some(text)
 }
 
+struct Handler<F> {
+    clipboard: ClipboardContext,
+    on_text: F,
+}
+
+impl<F: FnMut(String) + Send> ClipboardHandler for Handler<F> {
+    fn on_clipboard_change(&mut self) {
+        if let Some(text) = read_shareable(&self.clipboard) {
+            (self.on_text)(text);
+        }
+    }
+}
+
+/// Calls `on_text` whenever the user copies text that may be shared.
+pub fn watch(on_text: impl FnMut(String) + Send + 'static) -> Result<()> {
+    // Fail now, rather than inside the thread, if there is no clipboard.
+    open()?;
+    thread::Builder::new()
+        .name("clipboard".into())
+        .spawn(move || {
+            let run = || -> Result<()> {
+                let clipboard = open()?;
+                let mut watcher =
+                    ClipboardWatcherContext::new().map_err(|e| anyhow!("clipboard: {e}"))?;
+                watcher.add_handler(Handler { clipboard, on_text });
+                watcher.start_watch();
+                Ok(())
+            };
+            if let Err(e) = run() {
+                tracing::error!("clipboard watching stopped: {e:#}");
+            }
+        })?;
+    Ok(())
+}
+
+/// Puts text from another device on the clipboard.
+pub fn write(text: &str) -> Result<()> {
+    // Another app may hold the clipboard for a moment, so check and retry.
+    for _ in 0..5 {
+        let clipboard = open()?;
+        if clipboard.set(contents(text)).is_ok()
+            && clipboard.get_text().is_ok_and(|now| now == text)
+        {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(anyhow!("another app is using the clipboard"))
+}
+
+fn contents(text: &str) -> Vec<ClipboardContent> {
+    let mut contents = vec![ClipboardContent::Text(text.into())];
+    if cfg!(windows) {
+        // Keep Windows from uploading it to Microsoft's own clipboard sync.
+        contents.push(ClipboardContent::Other(
+            "CanUploadToCloudClipboard".into(),
+            0u32.to_le_bytes().to_vec(),
+        ));
+    }
+    contents
+}
+
 fn open() -> Result<ClipboardContext> {
     ClipboardContext::new().map_err(|e| anyhow!("the clipboard is unavailable: {e}"))
 }
