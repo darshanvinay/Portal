@@ -1,0 +1,152 @@
+//! Connects the core to the window: holds what the window shows, and passes
+//! clipboard text between the system and the other devices.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use anyhow::{Context, Result};
+use portal_core::{
+    clipboard::{self, EchoFilter},
+    identity,
+    node::{Config, Event, Network, Node},
+};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::oneshot;
+
+const MAX_CLIPS: usize = 25;
+
+#[derive(Default)]
+pub struct Portal {
+    inner: Mutex<Inner>,
+    pub echo: Arc<EchoFilter>,
+}
+
+#[derive(Default)]
+pub struct Inner {
+    pub node: Option<Node>,
+    pub error: Option<String>,
+    pub clipboard_error: Option<String>,
+    pub pair_request: Option<PairRequest>,
+    pub paused: bool,
+    /// Newest first. Kept in memory only, because it can hold private text.
+    pub clips: VecDeque<Clip>,
+    next_clip: u64,
+}
+
+pub struct PairRequest {
+    pub name: String,
+    pub reply: oneshot::Sender<bool>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Clip {
+    id: u64,
+    pub text: String,
+    /// The device it came from, or nothing if it was copied here.
+    from: Option<String>,
+}
+
+impl Portal {
+    pub fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().expect("lock poisoned")
+    }
+}
+
+impl Inner {
+    fn remember(&mut self, text: String, from: Option<String>) {
+        self.clips.retain(|c| c.text != text);
+        self.next_clip += 1;
+        self.clips.push_front(Clip {
+            id: self.next_clip,
+            text,
+            from,
+        });
+        self.clips.truncate(MAX_CLIPS);
+    }
+}
+
+/// Tells the window to fetch a new snapshot.
+pub fn changed(app: &AppHandle) {
+    let _ = app.emit("changed", ());
+}
+
+pub async fn start(app: AppHandle, profile: Option<String>) {
+    if let Err(e) = run(&app, profile).await {
+        app.state::<Portal>().lock().error = Some(format!("{e:#}"));
+        changed(&app);
+    }
+}
+
+pub async fn stop(app: &AppHandle) {
+    let node = app.state::<Portal>().lock().node.take();
+    if let Some(node) = node {
+        node.shutdown().await;
+    }
+}
+
+async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
+    let profile = profile.unwrap_or_else(|| "default".into());
+    let dir = app.path().app_data_dir()?.join(&profile);
+    std::fs::create_dir_all(&dir).context("could not create Portal's data folder")?;
+
+    // Reading the key can wait for the user to answer a system prompt.
+    let key =
+        tauri::async_runtime::spawn_blocking(move || identity::load_or_create(&profile)).await??;
+    let (node, mut events) = Node::start(Config {
+        key,
+        name: device_name(),
+        trust_db: dir.join("portal.db"),
+        network: Network::Internet,
+    })
+    .await?;
+    app.state::<Portal>().lock().node = Some(node);
+
+    let watcher = app.clone();
+    if let Err(e) = clipboard::watch(move |text| copied_here(&watcher, text)) {
+        app.state::<Portal>().lock().clipboard_error = Some(format!("{e:#}"));
+    }
+    changed(app);
+
+    while let Some(event) = events.recv().await {
+        match event {
+            Event::PeersChanged => {}
+            Event::PairRequest { name, reply, .. } => {
+                // Clear the request if the other device gives up first.
+                app.state::<Portal>().lock().pair_request = Some(PairRequest { name, reply });
+                crate::show_window(app);
+                tauri::async_runtime::spawn(clear_abandoned_request(app.clone()));
+            }
+            Event::Clipboard { from, text } => arrived(app, from, text).await,
+        }
+        changed(app);
+    }
+    Ok(())
+}
+
+async fn clear_abandoned_request(app: AppHandle) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        {
+            let portal = app.state::<Portal>();
+            let mut inner = portal.lock();
+            match &inner.pair_request {
+                None => return,
+                Some(r) if !r.reply.is_closed() => continue,
+                Some(_) => inner.pair_request = None,
+            }
+        }
+        changed(&app);
+        return;
+    }
+}
+
+fn device_name() -> String {
+    let name = gethostname::gethostname().to_string_lossy().into_owned();
+    name.strip_suffix(".local")
+        .unwrap_or(&name)
+        .replace('-', " ")
+}
