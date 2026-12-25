@@ -206,6 +206,11 @@ mod tests {
 
         assert_eq!(copy("hello", None).as_deref(), Some("hello"));
         for format in PRIVATE_FORMATS {
+            // macOS doesn't keep a format whose name has spaces when it is
+            // written this way, so those can't be tested here.
+            if cfg!(target_os = "macos") && format.contains(' ') {
+                continue;
+            }
             assert_eq!(copy("password", Some((format, 1))), None, "{format}");
         }
         for format in PRIVATE_IF_ZERO {
