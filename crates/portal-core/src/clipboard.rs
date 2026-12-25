@@ -205,15 +205,13 @@ mod tests {
         };
 
         assert_eq!(copy("hello", None).as_deref(), Some("hello"));
-        for format in PRIVATE_FORMATS {
-            // macOS doesn't keep a format whose name has spaces when it is
-            // written this way, so those can't be tested here.
-            if cfg!(target_os = "macos") && format.contains(' ') {
-                continue;
-            }
+        // This way of writing accepts only names like `org.example.name` on
+        // macOS, which leaves out the Windows names and one old Mac one.
+        let writable = |format: &&&str| !cfg!(target_os = "macos") || format.contains('.');
+        for format in PRIVATE_FORMATS.iter().filter(writable) {
             assert_eq!(copy("password", Some((format, 1))), None, "{format}");
         }
-        for format in PRIVATE_IF_ZERO {
+        for format in PRIVATE_IF_ZERO.iter().filter(writable) {
             assert_eq!(copy("password", Some((format, 0))), None, "{format}");
             assert!(copy("fine", Some((format, 1))).is_some(), "{format}");
         }
