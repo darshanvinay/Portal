@@ -20,13 +20,15 @@ jobs:
             # GitHub often has no free Apple silicon Macs. An Intel one builds the
             # same app, which runs on both kinds.
             os: macos-15-intel
-            args: --target universal-apple-darwin --bundles app,dmg
+            target: --target universal-apple-darwin
+            bundles: app,dmg
             targets: x86_64-apple-darwin,aarch64-apple-darwin
             program: target/universal-apple-darwin/release/bundle/macos/Portal.app/Contents/MacOS/portal-desktop
             output: target/universal-apple-darwin/release/bundle/dmg/*.dmg
           - name: Windows
             os: windows-latest
-            args: --bundles nsis
+            target: ""
+            bundles: nsis
             targets: ""
             program: target/release/portal-desktop.exe
             output: target/release/bundle/nsis/*.exe
@@ -47,8 +49,19 @@ jobs:
       - run: npm ci
         working-directory: apps/desktop
       - run: cargo test -p portal-core -- --include-ignored
-      - run: npx tauri build ${{ matrix.args }}
+      - run: npx tauri build ${{ matrix.target }} --no-bundle
         working-directory: apps/desktop
+      # Building the Mac disk image sometimes fails with "Resource busy", because
+      # another program on GitHub's computer is looking at it.
+      - name: Make the installer
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          for try in 1 2 3; do
+            npx tauri bundle ${{ matrix.target }} --bundles ${{ matrix.bundles }} && exit 0
+            sleep 20
+          done
+          exit 1
       - run: python3 scripts/check_chrome_bridge.py ${{ matrix.program }}
         timeout-minutes: 5
       # The build above creates the web files that the app's own code embeds.
