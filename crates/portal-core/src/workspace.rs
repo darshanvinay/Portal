@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 const MAX_TABS: usize = 500;
 /// Chrome refuses messages from apps that are larger than 1 MB.
 const MAX_BYTES: usize = 900 * 1024;
+const MAX_SHARED_URL: usize = 8 * 1024;
 const COLORS: &[&str] = &[
     "grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange",
 ];
@@ -16,6 +17,9 @@ const COLORS: &[&str] = &[
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub windows: Vec<Window>,
+    /// Single tabs, which open in the current window instead of a new one.
+    #[serde(default)]
+    pub loose: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +50,30 @@ pub struct Group {
 impl Workspace {
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
         self.windows.iter().flat_map(|w| &w.tabs)
+    }
+
+    /// Shortens a list of open tabs until it can be shared. Nobody chose these
+    /// tabs one by one, so leaving some out is better than an error.
+    pub fn shortened(mut self) -> Option<Self> {
+        let mut limit = MAX_TABS;
+        loop {
+            let mut left = limit;
+            for window in &mut self.windows {
+                window
+                    .tabs
+                    .retain(|t| t.url.len() <= MAX_SHARED_URL && t.title.len() <= MAX_SHARED_URL);
+                window.tabs.truncate(left);
+                left -= window.tabs.len();
+            }
+            self.windows.retain(|w| !w.tabs.is_empty());
+            if self.check().is_ok() {
+                return Some(self);
+            }
+            limit /= 2;
+            if limit == 0 {
+                return None;
+            }
+        }
     }
 
     /// Checked on both sides: before sending, and again on arrival, because
@@ -102,6 +130,7 @@ mod tests {
                     ..Group::default()
                 }],
             }],
+            loose: false,
         }
     }
 
@@ -130,5 +159,16 @@ mod tests {
 
         let long = format!("https://example.com/{}", "a".repeat(MAX_BYTES));
         assert!(with_tab(&long, None).check().is_err());
+    }
+
+    #[test]
+    fn long_lists_are_shortened_to_share() {
+        let url = format!("https://example.com/{}", "a".repeat(4000));
+        let mut many = with_tab(&url, None);
+        many.windows[0].tabs = vec![many.windows[0].tabs[0].clone(); 2000];
+        let short = many.shortened().unwrap();
+        assert!(short.check().is_ok());
+        assert!(short.tabs().count() > 100);
+        assert_eq!(Workspace::default().shortened(), None);
     }
 }
