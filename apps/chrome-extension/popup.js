@@ -23,9 +23,9 @@ async function send(device, devices) {
   sending = true;
   show(devices);
   status.textContent = "Sending…";
-  const all = document.querySelector("input[name=what]:checked").value === "all";
-  const windowId = all ? null : (await chrome.windows.getCurrent()).id;
-  const result = await chrome.runtime.sendMessage({ type: "send", device: device.id, windowId });
+  const what = document.querySelector("input[name=what]:checked").value;
+  const windowId = (await chrome.windows.getCurrent()).id;
+  const result = await chrome.runtime.sendMessage({ type: "send", device: device.id, what, windowId });
   sending = false;
   show(devices);
   if (result.error) {
@@ -37,6 +37,11 @@ async function send(device, devices) {
   status.textContent = `Sent ${tabs} to ${device.name}.${skipped}`;
 }
 
+chrome.tabs.query({ highlighted: true, currentWindow: true }).then(({ length }) => {
+  if (length < 2) return;
+  document.getElementById("selected").textContent = `${length} selected tabs`;
+  document.querySelector("input[value=selected]").checked = true;
+});
 chrome.runtime.onMessage.addListener((message) => {
   if (message.type === "devices") show(message.devices);
 });

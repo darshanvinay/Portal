@@ -5,11 +5,13 @@ const HOST = "app.portal.bridge";
 const BATCH = 6; // Tabs loading at once
 const LOAD_TIMEOUT = 8000;
 const KEEP_LOADED = 10; // In larger windows, unload tabs until they're needed
+const REPORT_DELAY = 2000; // Lets a burst of changes settle first
 
 let port = null;
 let devices = [];
 let nextRequest = 1;
 const waiting = new Map(); // Request number -> function that takes the answer
+let report = null; // The timer for the next report of open tabs
 
 // --- Connection to the app ---
 
@@ -18,6 +20,8 @@ function connect() {
   const p = chrome.runtime.connectNative(HOST);
   port = p;
   p.onMessage.addListener(receive);
+  p.postMessage({ type: "hello", version: chrome.runtime.getManifest().version });
+  reportSoon();
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // Expected whenever Portal isn't running
     if (port !== p) return;
@@ -36,12 +40,24 @@ function receive(message) {
   } else if (message.type === "sent") {
     waiting.get(message.request)?.(message.error);
     waiting.delete(message.request);
+  } else if (message.type === "version") {
+    updateTo(message.version);
   } else if (message.type === "open") {
     open(message.workspace).then(
       () => port?.postMessage({ type: "opened", id: message.id, error: null }),
       (e) => port?.postMessage({ type: "opened", id: message.id, error: String(e.message ?? e) }),
     );
   }
+}
+
+/** Loads the files that a newer app has put in place of this extension's. */
+async function updateTo(version) {
+  if (version === chrome.runtime.getManifest().version) return;
+  // Reload once per version, in case the files are not the app's own.
+  const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
+  if (reloadedFor === version) return;
+  await chrome.storage.local.set({ reloadedFor: version });
+  chrome.runtime.reload();
 }
 
 // Chrome may start before Portal does, so keep trying.
@@ -63,14 +79,14 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     connect();
     reply({ devices });
   } else if (message.type === "send") {
-    send(message.device, message.windowId).then(reply);
+    send(message.device, message.what, message.windowId).then(reply);
     return true; // The reply comes later
   }
 });
 
 /** Returns `{ error }` or `{ sent, skipped }`. */
-async function send(device, windowId) {
-  const { workspace, skipped } = await capture(windowId);
+async function send(device, what, windowId) {
+  const { workspace, skipped } = await capture(what, windowId);
   const sent = workspace.windows.reduce((n, w) => n + w.tabs.length, 0);
   if (sent === 0) return { error: "There are no web pages to send." };
   if (!port) return { error: "Portal isn't running." };
@@ -84,26 +100,28 @@ async function send(device, windowId) {
 
 // --- Collecting tabs ---
 
-/** Collects one window, or every normal window if `windowId` is null. */
-async function capture(windowId) {
+/** Collects the "selected" tabs of a window, the whole "window", or "all" windows. */
+async function capture(what, windowId) {
+  const loose = what === "selected";
   const all = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
   let skipped = 0;
   const windows = [];
   for (const window of all) {
     // Incognito tabs never leave this computer.
-    if (window.incognito || (windowId !== null && window.id !== windowId)) continue;
+    if (window.incognito || (what !== "all" && window.id !== windowId)) continue;
     const chromeGroups = await chrome.tabGroups.query({ windowId: window.id });
     const groups = [];
     const position = new Map();
     const tabs = [];
     for (const tab of window.tabs) {
+      if (loose && !tab.highlighted) continue;
       const url = tab.pendingUrl || tab.url || "";
       // Chrome's own pages and local files can't be opened elsewhere.
       if (!/^https?:\/\//.test(url)) {
         if (!url.startsWith("chrome://newtab")) skipped++;
         continue;
       }
-      const group = chromeGroups.find((g) => g.id === tab.groupId);
+      const group = loose ? undefined : chromeGroups.find((g) => g.id === tab.groupId);
       if (group && !position.has(group.id)) {
         position.set(group.id, groups.length);
         groups.push({ title: group.title ?? "", color: group.color, collapsed: group.collapsed });
@@ -111,19 +129,62 @@ async function capture(windowId) {
       tabs.push({
         url,
         title: tab.title ?? "",
-        pinned: tab.pinned,
+        pinned: tab.pinned && !loose,
         group: group ? position.get(group.id) : null,
       });
     }
     if (tabs.length > 0) windows.push({ tabs, groups });
   }
-  return { workspace: { windows }, skipped };
+  return { workspace: { windows, loose }, skipped };
 }
+
+// --- Sharing what is open ---
+
+// Portal keeps the other devices' copy of these tabs up to date, so that they
+// can be opened while this computer is off.
+function reportSoon() {
+  if (report !== null) return;
+  report = setTimeout(async () => {
+    report = null;
+    const { workspace } = await capture("all");
+    port?.postMessage({ type: "tabs", workspace });
+  }, REPORT_DELAY);
+}
+
+chrome.tabs.onUpdated.addListener((_id, change) => {
+  // Skips changes to the title alone, because some pages change it all the time.
+  if (change.url || change.status === "complete" || "pinned" in change || "groupId" in change) {
+    reportSoon();
+  }
+});
+chrome.tabs.onRemoved.addListener((_id, { isWindowClosing }) => {
+  if (!isWindowClosing) reportSoon();
+});
+chrome.windows.onRemoved.addListener(reportSoon);
+chrome.tabs.onMoved.addListener(reportSoon);
+chrome.tabs.onAttached.addListener(reportSoon);
+chrome.tabGroups.onUpdated.addListener(reportSoon);
 
 // --- Opening tabs ---
 
 async function open(workspace) {
-  for (const window of workspace.windows) await openWindow(window);
+  for (const window of workspace.windows) {
+    if (!workspace.loose || !(await addToCurrentWindow(window.tabs))) await openWindow(window);
+  }
+}
+
+/** Returns false if no window is open. */
+async function addToCurrentWindow(tabs) {
+  const all = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const usable = all.filter((w) => !w.incognito);
+  if (usable.length === 0) return false;
+  const last = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  const windowId = (usable.find((w) => w.id === last?.id) ?? usable[0]).id;
+  for (const [i, tab] of tabs.entries()) {
+    await chrome.tabs.create({ windowId, url: tab.url, active: i === 0 });
+  }
+  await chrome.windows.update(windowId, { focused: true });
+  return true;
 }
 
 async function openWindow({ tabs, groups }) {
