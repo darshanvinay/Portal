@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { Clipboard } from "./Clipboard";
 import { Devices } from "./Devices";
+import { Files } from "./Files";
 import { PairDevice } from "./PairDevice";
+import { SavedTabs } from "./SavedTabs";
+import { Settings } from "./Settings";
 import { Tabs } from "./Tabs";
 import { portal, type Snapshot } from "./portal";
 
@@ -58,10 +61,13 @@ export function App() {
           }
         />
       )}
+      {state.devices.length > 0 && <Files state={state} />}
       {(state.devices.length > 0 || state.workspaces.length > 0) && (
         <Tabs state={state} />
       )}
+      {state.devices.length > 0 && <SavedTabs state={state} />}
       {state.devices.length > 0 && <Clipboard state={state} />}
+      <Settings />
     </main>
   );
 }

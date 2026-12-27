@@ -59,6 +59,9 @@ section {
   display: grid;
   gap: 12px;
 }
+section.dragging {
+  outline: 2px dashed var(--accent);
+}
 section.request {
   border: 2px solid var(--accent);
 }
@@ -99,6 +102,40 @@ ol {
   align-items: center;
   gap: 8px;
 }
+.wrap {
+  flex-wrap: wrap;
+}
+.name {
+  display: block;
+  overflow-wrap: anywhere;
+}
+progress {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  accent-color: var(--accent);
+}
+summary {
+  cursor: pointer;
+}
+summary small {
+  display: block;
+}
+details[open] > summary {
+  margin-bottom: 10px;
+}
+.saved {
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+.saved .clip:hover .text {
+  color: var(--accent);
+}
+details h3 {
+  margin-top: 12px;
+}
+
 .spread {
   justify-content: space-between;
 }
@@ -197,6 +234,7 @@ button.clip {
 }
 .clip .text {
   display: block;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ago } from "./format";
 import { portal, type Device } from "./portal";
 
 export function Devices(props: { devices: Device[]; onAdd?: () => void }) {
@@ -54,14 +55,5 @@ function DeviceRow({ device }: { device: Device }) {
 function status({ online, lastSeen }: Device): string {
   if (online) return "Online";
   if (!lastSeen) return "Offline";
-  const minutes = Math.floor((Date.now() / 1000 - lastSeen) / 60);
-  if (minutes < 1) return "Offline, last seen just now";
-  const format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-  const ago =
-    minutes < 60
-      ? format.format(-minutes, "minute")
-      : minutes < 60 * 24
-        ? format.format(-Math.floor(minutes / 60), "hour")
-        : format.format(-Math.floor(minutes / 60 / 24), "day");
-  return `Offline, last seen ${ago}`;
+  return `Offline, last seen ${ago(lastSeen)}`;
 }

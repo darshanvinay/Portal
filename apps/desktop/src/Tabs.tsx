@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { count } from "./format";
 import { portal, type Snapshot, type Workspace } from "./portal";
 
 export function Tabs({ state }: { state: Snapshot }) {
@@ -8,10 +9,14 @@ export function Tabs({ state }: { state: Snapshot }) {
       {state.workspaces.map((w) => (
         <Received key={w.id} workspace={w} />
       ))}
+      {state.chromeOutdated && (
+        <p>Restart Chrome to finish updating Portal's extension.</p>
+      )}
       {state.chromeConnected ? (
         state.workspaces.length === 0 && (
           <p className="quiet">
-            To send tabs, click the Portal icon in Chrome's toolbar.
+            To send a tab or a window, click the Portal icon in Chrome's
+            toolbar.
           </p>
         )
       ) : (
@@ -108,5 +113,3 @@ function ConnectChrome() {
     </div>
   );
 }
-
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;

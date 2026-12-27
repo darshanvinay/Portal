@@ -25,6 +25,30 @@ export type Workspace = {
   titles: string[];
 };
 
+/** The tabs that were last open on another device. */
+export type SavedTabs = {
+  device: string;
+  /** Unix seconds. */
+  changed: number;
+  windows: { url: string; title: string }[][];
+};
+
+export type Transfer = {
+  id: number;
+  sending: boolean;
+  peer: string;
+  /** The first file or folder. */
+  name: string;
+  items: number;
+  /** In bytes. */
+  total: number;
+  done: number;
+  /** Links and special files, which can't be sent. */
+  skipped: number;
+  state: "starting" | "moving" | "done" | "cancelled" | "failed";
+  error: string | null;
+};
+
 export type Snapshot = {
   /** Set if Portal could not start. */
   error: string | null;
@@ -39,7 +63,18 @@ export type Snapshot = {
   clips: Clip[];
   /** Whether the Chrome extension is connected. */
   chromeConnected: boolean;
+  /** Whether the extension still has to be updated to this version of Portal. */
+  chromeOutdated: boolean;
   workspaces: Workspace[];
+  /** Whether the other devices keep a copy of this device's open tabs. */
+  sharesTabs: boolean;
+  savedTabs: SavedTabs[];
+  /** Whether files are being held over the window. */
+  dragging: boolean;
+  /** Names of files that wait for the user to pick a device. */
+  chosen: string[];
+  /** Newest first. */
+  transfers: Transfer[];
 };
 
 export const portal = {
@@ -56,6 +91,21 @@ export const portal = {
   setUpChrome: () => invoke<void>("set_up_chrome"),
   openWorkspace: (id: number) => invoke<void>("open_workspace", { id }),
   dismissWorkspace: (id: number) => invoke<void>("dismiss_workspace", { id }),
+  setSharesTabs: (share: boolean) =>
+    invoke<void>("set_shares_tabs", { share }),
+  /** Opens the tab with this address, or all of them. */
+  openSavedTabs: (device: string, url: string | null) =>
+    invoke<void>("open_saved_tabs", { device, url }),
+  chooseFiles: () => invoke<void>("choose_files"),
+  /** Sends the chosen files, or forgets them if there is no device. */
+  sendChosen: (device: string | null) =>
+    invoke<void>("send_chosen", { device }),
+  cancelTransfer: (id: number) => invoke<void>("cancel_transfer", { id }),
+  showTransfer: (id: number) => invoke<void>("show_transfer", { id }),
+  clearTransfers: () => invoke<void>("clear_transfers"),
+  startsAtLogin: () => invoke<boolean>("starts_at_login"),
+  setStartsAtLogin: (on: boolean) =>
+    invoke<void>("set_starts_at_login", { on }),
   /** Calls `fn` whenever a new snapshot is worth fetching. */
   onChange: (fn: () => void) => listen("changed", fn),
 };
