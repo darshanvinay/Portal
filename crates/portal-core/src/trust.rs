@@ -1,10 +1,13 @@
-//! The trust list: every device this one is paired with.
+//! What this device remembers: the devices it is paired with, their open tabs
+//! and a few settings.
 
 use std::{path::Path, sync::Mutex};
 
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
 use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::workspace::Workspace;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -14,6 +17,15 @@ pub struct Peer {
     pub addr: EndpointAddr,
     /// Unix seconds.
     pub last_seen: Option<i64>,
+}
+
+/// The tabs that were open on another device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedTabs {
+    pub peer: EndpointId,
+    pub workspace: Workspace,
+    /// When the tabs last changed, in Unix seconds.
+    pub changed: i64,
 }
 
 pub struct TrustStore(Mutex<Connection>);
@@ -28,7 +40,13 @@ impl TrustStore {
                 addr      TEXT NOT NULL,
                 last_seen INTEGER
             );
-            CREATE TABLE IF NOT EXISTS network (port INTEGER NOT NULL);",
+            CREATE TABLE IF NOT EXISTS network (port INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS tabs (
+                peer      TEXT PRIMARY KEY,
+                workspace TEXT NOT NULL,
+                changed   INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS private_tabs (yes INTEGER);",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -54,8 +72,11 @@ impl TrustStore {
     }
 
     pub fn remove(&self, id: EndpointId) -> Result<()> {
-        self.db()
-            .execute("DELETE FROM peers WHERE id = ?1", [id.to_string()])?;
+        let mut db = self.db();
+        let change = db.transaction()?;
+        change.execute("DELETE FROM peers WHERE id = ?1", [id.to_string()])?;
+        change.execute("DELETE FROM tabs WHERE peer = ?1", [id.to_string()])?;
+        change.commit()?;
         Ok(())
     }
 
@@ -92,6 +113,64 @@ impl TrustStore {
         self.db().execute_batch(&format!(
             "BEGIN; DELETE FROM network; INSERT INTO network VALUES ({port}); COMMIT;"
         ))?;
+        Ok(())
+    }
+
+    /// Saves a device's open tabs, or forgets them. Does nothing if the device
+    /// was removed a moment ago.
+    pub fn save_tabs(
+        &self,
+        id: EndpointId,
+        workspace: Option<&Workspace>,
+        changed: i64,
+    ) -> Result<()> {
+        let id = id.to_string();
+        match workspace {
+            Some(w) => self.db().execute(
+                "INSERT OR REPLACE INTO tabs (peer, workspace, changed)
+                 SELECT id, ?2, ?3 FROM peers WHERE id = ?1",
+                params![id, serde_json::to_string(w)?, changed],
+            )?,
+            None => self
+                .db()
+                .execute("DELETE FROM tabs WHERE peer = ?1", [id])?,
+        };
+        Ok(())
+    }
+
+    pub fn saved_tabs(&self) -> Result<Vec<SavedTabs>> {
+        let db = self.db();
+        let mut query = db.prepare(
+            "SELECT peer, workspace, changed FROM tabs JOIN peers ON id = peer ORDER BY name",
+        )?;
+        let rows = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String, i64)>>>()?;
+        rows.into_iter()
+            .map(|(peer, workspace, changed)| {
+                Ok(SavedTabs {
+                    peer: peer.parse().context("damaged device ID")?,
+                    workspace: serde_json::from_str(&workspace).context("damaged saved tabs")?,
+                    changed,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether other devices may keep a copy of this device's open tabs.
+    pub fn shares_tabs(&self) -> Result<bool> {
+        let private: i64 = self
+            .db()
+            .query_row("SELECT count(*) FROM private_tabs", [], |row| row.get(0))?;
+        Ok(private == 0)
+    }
+
+    pub fn set_shares_tabs(&self, share: bool) -> Result<()> {
+        self.db().execute_batch(if share {
+            "DELETE FROM private_tabs"
+        } else {
+            "INSERT INTO private_tabs VALUES (1)"
+        })?;
         Ok(())
     }
 
