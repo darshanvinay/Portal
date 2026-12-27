@@ -383,6 +383,25 @@ async fn a_stopped_transfer_leaves_nothing_behind() {
         pc.nothing_left_behind().await;
     }
 
+    // The file gets shorter while it is being sent.
+    mac.node
+        .send_files(pc.node.id(), vec![source.clone()])
+        .unwrap();
+    pc.transfer(started).await;
+    file.set_len(1).unwrap();
+    let sent = mac.transfer_ends().await.state;
+    assert!(
+        matches!(&sent, TransferState::Failed(e) if e.contains("changed")),
+        "{sent:?}"
+    );
+    let received = pc.transfer_ends().await.state;
+    assert!(
+        matches!(&received, TransferState::Failed(e) if e.contains("stopped")),
+        "{received:?}"
+    );
+    pc.nothing_left_behind().await;
+    file.set_len(8 << 30).unwrap();
+
     // Removing a device stops its transfers too.
     mac.node.send_files(pc.node.id(), vec![source]).unwrap();
     pc.transfer(started).await;

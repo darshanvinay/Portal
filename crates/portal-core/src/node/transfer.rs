@@ -201,9 +201,19 @@ impl Node {
         }
         transfer.update(|_| {});
 
-        let result = tokio::select! {
-            result = work => Some(result),
-            _ = cancelled => None,
+        let result = {
+            tokio::pin!(work);
+            tokio::select! {
+                result = &mut work => Some(result),
+                _ = cancelled => {
+                    // Closed before `work` and its streams are dropped, because
+                    // otherwise the other device sees a failure instead.
+                    if let Some(conn) = &*lock(conn) {
+                        conn.close(CLOSE_CANCELLED, b"cancelled");
+                    }
+                    None
+                }
+            }
         };
         let conn = lock(conn).take();
         let closed = conn.as_ref().and_then(Connection::close_reason);
@@ -222,11 +232,13 @@ impl Node {
                         TransferState::Failed("the other device stopped the transfer".into()),
                         CLOSE_FAILED,
                     ),
+                    Some(ConnectionError::LocallyClosed) | None => {
+                        (TransferState::Failed(format!("{e:#}")), CLOSE_FAILED)
+                    }
                     Some(_) => (
                         TransferState::Failed("the connection was lost".into()),
                         CLOSE_FAILED,
                     ),
-                    None => (TransferState::Failed(format!("{e:#}")), CLOSE_FAILED),
                 }
             }
         };
@@ -307,6 +319,11 @@ impl Node {
         let answer = tokio::select! {
             answer = &mut answer => answer?,
             result = upload => {
+                if result.is_err() && conn.close_reason().is_none() {
+                    // Closed before the streams are dropped, for the same reason
+                    // as in `supervise`.
+                    conn.close(CLOSE_FAILED, b"failed");
+                }
                 result?;
                 answer.await?
             }
