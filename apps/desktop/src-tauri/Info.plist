@@ -4,5 +4,7 @@
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Portal connects directly to your other devices when they are on the same network.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Portal saves the files you receive in your Downloads folder.</string>
 </dict>
 </plist>

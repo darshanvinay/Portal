@@ -37,6 +37,14 @@ const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum FromChrome {
+    /// Always the first message. Extensions older than 0.2 don't send it.
+    Hello {
+        version: String,
+    },
+    /// Everything that is open in this browser.
+    Tabs {
+        workspace: Workspace,
+    },
     Send {
         request: u64,
         device: String,
@@ -51,9 +59,21 @@ enum FromChrome {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToChrome {
-    Devices { devices: Vec<Device> },
-    Sent { request: u64, error: Option<String> },
-    Open { id: u64, workspace: Workspace },
+    /// The app's version. An extension with another one reloads itself.
+    Version {
+        version: &'static str,
+    },
+    Devices {
+        devices: Vec<Device>,
+    },
+    Sent {
+        request: u64,
+        error: Option<String>,
+    },
+    Open {
+        id: u64,
+        workspace: Workspace,
+    },
 }
 
 #[derive(Clone, Serialize)]
@@ -143,6 +163,8 @@ async fn talk(app: AppHandle, stream: AsyncStream) {
     let (mut from_chrome, mut to_chrome) = (&stream, &stream);
     let (link, mut queue) = mpsc::unbounded_channel();
     let _ = link.send(devices(&app));
+    let version = env!("CARGO_PKG_VERSION");
+    let _ = link.send(ToChrome::Version { version });
     app.state::<Portal>().lock().add_chrome(link.clone());
     changed(&app);
 
@@ -166,6 +188,15 @@ async fn talk(app: AppHandle, stream: AsyncStream) {
             let mut body = vec![0; len];
             from_chrome.read_exact(&mut body).await?;
             match serde_json::from_slice(&body)? {
+                FromChrome::Hello { version: theirs } => {
+                    app.state::<Portal>()
+                        .lock()
+                        .chrome_says_hello(&link, theirs == version);
+                    changed(&app);
+                }
+                FromChrome::Tabs { workspace } => {
+                    app.state::<Portal>().lock().chrome_tabs(&link, workspace);
+                }
                 FromChrome::Send {
                     request,
                     device,
@@ -259,11 +290,23 @@ pub fn register(profile: &str) -> Result<()> {
     Ok(())
 }
 
+/// Updates the extension after an update of the app, if it was set up before.
+pub fn update_extension(app: &AppHandle) -> Result<()> {
+    if extension_dir(app)?.exists() {
+        install_extension(app)?;
+    }
+    Ok(())
+}
+
+fn extension_dir(app: &AppHandle) -> Result<PathBuf> {
+    Ok(app.path().app_data_dir()?.join("Portal for Chrome"))
+}
+
 /// Copies the extension to a folder that stays put when the app is updated or
 /// moved, and returns that folder.
 pub fn install_extension(app: &AppHandle) -> Result<PathBuf> {
     let from = app.path().resource_dir()?.join("chrome-extension");
-    let to = app.path().app_data_dir()?.join("Portal for Chrome");
+    let to = extension_dir(app)?;
     copy_dir(&from, &to).context("could not copy the extension")?;
     Ok(to)
 }

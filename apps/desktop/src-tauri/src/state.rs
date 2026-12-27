@@ -3,6 +3,7 @@
 
 use std::{
     collections::VecDeque,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -11,7 +12,7 @@ use anyhow::{Context, Result};
 use portal_core::{
     clipboard::{self, EchoFilter},
     identity,
-    node::{Config, Event, Network, Node},
+    node::{Config, Event, Network, Node, Transfer, TransferState},
     workspace::Workspace,
 };
 use serde::Serialize;
@@ -22,6 +23,7 @@ use crate::chrome::{self, Link, ToChrome};
 
 const MAX_CLIPS: usize = 25;
 const MAX_WORKSPACES: usize = 10;
+const MAX_TRANSFERS: usize = 50;
 /// A copy made while paused can be noticed only after sync resumes.
 const LATE_NOTICE: Duration = Duration::from_secs(5);
 
@@ -46,7 +48,21 @@ pub struct Inner {
     /// Tabs from other devices, newest first.
     pub workspaces: Vec<Received>,
     /// Connections to Chrome, newest last. Each Chrome profile has its own.
-    chrome: Vec<Link>,
+    chrome: Vec<Browser>,
+    /// Newest first.
+    pub transfers: Vec<Transfer>,
+    /// Whether the user is holding files over the window.
+    pub dragging: bool,
+    /// Files that wait for the user to pick a device. The window sees only their
+    /// names, so a bug in it can't send other files.
+    pub chosen: Vec<PathBuf>,
+}
+
+struct Browser {
+    link: Link,
+    /// Whether its extension has the app's version.
+    current: bool,
+    tabs: Workspace,
 }
 
 pub struct Received {
@@ -119,12 +135,17 @@ impl Inner {
     }
 
     pub fn add_chrome(&mut self, link: Link) {
-        self.chrome.push(link);
+        self.chrome.push(Browser {
+            link,
+            current: false,
+            tabs: Workspace::default(),
+        });
         self.open_waiting();
     }
 
     pub fn remove_chrome(&mut self, link: &Link) {
-        self.chrome.retain(|l| !l.same_channel(link));
+        self.chrome.retain(|b| !b.link.same_channel(link));
+        self.share_tabs();
         // No answer will come now. The tabs may be partly open, so ask the user
         // instead of opening them a second time.
         if self.chrome.is_empty() {
@@ -134,6 +155,65 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// Whether an extension is connected that has not been updated with the app.
+    pub fn chrome_outdated(&self) -> bool {
+        self.chrome.iter().any(|b| !b.current)
+    }
+
+    pub fn chrome_says_hello(&mut self, link: &Link, current: bool) {
+        if let Some(b) = self.chrome.iter_mut().find(|b| b.link.same_channel(link)) {
+            b.current = current;
+        }
+    }
+
+    /// The tabs that are now open in one browser.
+    pub fn chrome_tabs(&mut self, link: &Link, tabs: Workspace) {
+        if let Some(b) = self.chrome.iter_mut().find(|b| b.link.same_channel(link)) {
+            b.tabs = tabs;
+            self.share_tabs();
+        }
+    }
+
+    pub fn share_tabs(&self) {
+        let windows = self.chrome.iter().flat_map(|b| b.tabs.windows.clone());
+        let open = Workspace {
+            windows: windows.collect(),
+            loose: false,
+        };
+        if let Some(node) = &self.node
+            && let Err(e) = node.share_tabs(open)
+        {
+            tracing::warn!("could not share the open tabs: {e:#}");
+        }
+    }
+
+    /// Adds tabs to the list, and returns their number in it.
+    pub fn receive(&mut self, from: String, workspace: Workspace) -> u64 {
+        let id = self.new_id();
+        let received = Received {
+            id,
+            from,
+            workspace,
+            status: Status::New,
+        };
+        self.workspaces.insert(0, received);
+        self.workspaces.truncate(MAX_WORKSPACES);
+        id
+    }
+
+    fn update_transfer(&mut self, transfer: Transfer) {
+        match self.transfers.iter_mut().find(|t| t.id == transfer.id) {
+            Some(t) => *t = transfer,
+            None => self.transfers.insert(0, transfer),
+        }
+        // Running transfers stay, because the user must be able to cancel them.
+        let mut kept = 0;
+        self.transfers.retain(|t| {
+            kept += 1;
+            kept <= MAX_TRANSFERS || running(t)
+        });
     }
 
     /// Returns whether Chrome still has to be opened.
@@ -157,7 +237,7 @@ impl Inner {
                     id: w.id,
                     workspace: w.workspace.clone(),
                 };
-                if chrome.send(message).is_ok() {
+                if chrome.link.send(message).is_ok() {
                     w.status = Status::Opening;
                 }
             }
@@ -183,11 +263,38 @@ impl Inner {
     }
 }
 
+pub fn running(transfer: &Transfer) -> bool {
+    matches!(
+        transfer.state,
+        TransferState::Starting | TransferState::Moving
+    )
+}
+
+/// The user dropped or picked files. With one device there is nothing to ask.
+pub fn choose(app: &AppHandle, paths: Vec<PathBuf>) {
+    let portal = app.state::<Portal>();
+    let mut inner = portal.lock();
+    inner.dragging = false;
+    let peers = (inner.node.as_ref())
+        .and_then(|n| n.peers().ok())
+        .unwrap_or_default();
+    match (&inner.node, peers.as_slice()) {
+        (Some(node), [only]) if only.online => {
+            if let Err(e) = node.send_files(only.peer.id, paths) {
+                tracing::warn!("could not send files: {e:#}");
+            }
+        }
+        _ => inner.chosen = paths,
+    }
+    drop(inner);
+    changed(app);
+}
+
 /// Tells Chrome which devices can receive tabs.
 fn tell_chrome(app: &AppHandle) {
     let devices = chrome::devices(app);
-    for link in &app.state::<Portal>().lock().chrome {
-        let _ = link.send(devices.clone());
+    for browser in &app.state::<Portal>().lock().chrome {
+        let _ = browser.link.send(devices.clone());
     }
 }
 
@@ -219,6 +326,9 @@ async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
     if let Err(e) = chrome::register(&profile) {
         tracing::warn!("could not register with Chrome: {e:#}");
     }
+    if let Err(e) = chrome::update_extension(app) {
+        tracing::warn!("could not update the Chrome extension: {e:#}");
+    }
     let (chrome_app, chrome_profile) = (app.clone(), profile.clone());
     tauri::async_runtime::spawn(async move {
         if let Err(e) = chrome::serve(chrome_app, chrome_profile).await {
@@ -233,10 +343,20 @@ async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
         key,
         name: device_name(),
         trust_db: dir.join("portal.db"),
+        downloads: app
+            .path()
+            .download_dir()
+            .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))?,
         network: Network::Internet,
     })
     .await?;
-    app.state::<Portal>().lock().node = Some(node);
+    {
+        let portal = app.state::<Portal>();
+        let mut inner = portal.lock();
+        inner.node = Some(node);
+        // Chrome may have connected first.
+        inner.share_tabs();
+    }
     tell_chrome(app);
 
     let watcher = app.clone();
@@ -256,22 +376,16 @@ async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
             }
             Event::Clipboard { from, text } => arrived(app, from, text).await,
             Event::Workspace { from, workspace } => {
-                {
-                    let portal = app.state::<Portal>();
-                    let mut inner = portal.lock();
-                    let id = inner.new_id();
-                    inner.workspaces.insert(
-                        0,
-                        Received {
-                            id,
-                            from,
-                            workspace,
-                            status: Status::New,
-                        },
-                    );
-                    inner.workspaces.truncate(MAX_WORKSPACES);
-                }
+                app.state::<Portal>().lock().receive(from, workspace);
                 crate::show_window(app);
+            }
+            Event::TabsChanged => {}
+            Event::Transfer(transfer) => {
+                let arrived = !transfer.sending && matches!(transfer.state, TransferState::Done(_));
+                app.state::<Portal>().lock().update_transfer(transfer);
+                if arrived {
+                    crate::show_window(app);
+                }
             }
         }
         changed(app);

@@ -6,12 +6,17 @@ mod commands;
 mod state;
 
 use tauri::{
-    AppHandle, Manager, RunEvent, WindowEvent,
+    AppHandle, DragDropEvent, Manager, RunEvent, WindowEvent,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
 
+use tauri_plugin_autostart::MacosLauncher;
+
 use state::Portal;
+
+/// Passed when Portal starts at login, to keep the window out of the way.
+const IN_BACKGROUND: &str = "--background";
 
 fn main() {
     // Chrome starts this same program to reach the running app.
@@ -41,6 +46,11 @@ fn main() {
 
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![IN_BACKGROUND]),
+        ))
         .manage(Portal::default())
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
@@ -55,19 +65,33 @@ fn main() {
             commands::set_up_chrome,
             commands::open_workspace,
             commands::dismiss_workspace,
+            commands::set_shares_tabs,
+            commands::open_saved_tabs,
+            commands::choose_files,
+            commands::send_chosen,
+            commands::cancel_transfer,
+            commands::show_transfer,
+            commands::clear_transfers,
+            commands::starts_at_login,
+            commands::set_starts_at_login,
         ])
         .setup(move |app| {
             build_tray(app.handle())?;
+            if !std::env::args().any(|a| a == IN_BACKGROUND) {
+                show_window(app.handle());
+            }
             let app = app.handle().clone();
             tauri::async_runtime::spawn(state::start(app, profile));
             Ok(())
         })
         // Closing the window keeps Portal running, so that sync continues.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            WindowEvent::DragDrop(event) => dragged(window.app_handle(), event),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("Portal could not start")
@@ -80,6 +104,22 @@ fn main() {
                 tauri::async_runtime::block_on(state::stop(app));
             }
         });
+}
+
+fn dragged(app: &AppHandle, event: &DragDropEvent) {
+    let dragging = match event {
+        DragDropEvent::Enter { paths, .. } => !paths.is_empty(),
+        DragDropEvent::Leave => false,
+        DragDropEvent::Drop { paths, .. } if !paths.is_empty() => {
+            let (app, paths) = (app.clone(), paths.clone());
+            // Sending needs the async runtime.
+            tauri::async_runtime::spawn(async move { state::choose(&app, paths) });
+            return;
+        }
+        _ => return,
+    };
+    app.state::<Portal>().lock().dragging = dragging;
+    state::changed(app);
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {

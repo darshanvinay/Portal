@@ -1,13 +1,19 @@
 //! What the window can ask for. `src/portal.ts` is the other half.
 
-use portal_core::{clipboard, node::Node};
+use portal_core::{
+    clipboard,
+    node::{Node, TransferState},
+    workspace,
+};
 use serde::Serialize;
 use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     chrome,
-    state::{Clip, Portal, Status, changed},
+    state::{self, Clip, Portal, Status, changed},
 };
 
 type Reply<T> = Result<T, String>;
@@ -24,7 +30,41 @@ pub struct Snapshot {
     clipboard_error: Option<String>,
     clips: Vec<Clip>,
     chrome_connected: bool,
+    chrome_outdated: bool,
     workspaces: Vec<Workspace>,
+    shares_tabs: bool,
+    saved_tabs: Vec<SavedTabs>,
+    dragging: bool,
+    chosen: Vec<String>,
+    transfers: Vec<Transfer>,
+}
+
+/// The tabs that were last open on another device.
+#[derive(Serialize)]
+struct SavedTabs {
+    device: String,
+    changed: i64,
+    windows: Vec<Vec<Tab>>,
+}
+
+#[derive(Serialize)]
+struct Tab {
+    url: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+struct Transfer {
+    id: u64,
+    sending: bool,
+    peer: String,
+    name: String,
+    items: usize,
+    total: u64,
+    done: u64,
+    skipped: usize,
+    state: &'static str,
+    error: Option<String>,
 }
 
 /// Tabs from another device, summed up for display.
@@ -73,6 +113,54 @@ pub fn snapshot(portal: State<'_, Portal>) -> Reply<Snapshot> {
         clipboard_error: inner.clipboard_error.clone(),
         clips: inner.clips.iter().cloned().collect(),
         chrome_connected: inner.chrome_connected(),
+        chrome_outdated: inner.chrome_outdated(),
+        shares_tabs: node.shares_tabs().map_err(show)?,
+        saved_tabs: (node.saved_tabs().map_err(show)?.into_iter())
+            .map(|s| SavedTabs {
+                device: s.peer.to_string(),
+                changed: s.changed,
+                windows: (s.workspace.windows.into_iter())
+                    .map(|w| {
+                        let tabs = w.tabs.into_iter();
+                        tabs.map(|t| Tab {
+                            url: t.url,
+                            title: t.title,
+                        })
+                        .collect()
+                    })
+                    .collect(),
+            })
+            .collect(),
+        dragging: inner.dragging,
+        chosen: (inner.chosen.iter())
+            .map(|p| p.file_name().unwrap_or(p.as_os_str()))
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect(),
+        transfers: inner
+            .transfers
+            .iter()
+            .map(|t| Transfer {
+                id: t.id,
+                sending: t.sending,
+                peer: t.peer.clone(),
+                name: t.name.clone(),
+                items: t.items,
+                total: t.total,
+                done: t.done,
+                skipped: t.skipped,
+                state: match t.state {
+                    TransferState::Starting => "starting",
+                    TransferState::Moving => "moving",
+                    TransferState::Done(_) => "done",
+                    TransferState::Cancelled => "cancelled",
+                    TransferState::Failed(_) => "failed",
+                },
+                error: match &t.state {
+                    TransferState::Failed(e) => Some(capitalized(e)),
+                    _ => None,
+                },
+            })
+            .collect(),
         workspaces: inner
             .workspaces
             .iter()
@@ -181,6 +269,126 @@ pub fn dismiss_workspace(app: AppHandle, portal: State<'_, Portal>, id: u64) {
     changed(&app);
 }
 
+#[tauri::command]
+pub fn set_shares_tabs(app: AppHandle, portal: State<'_, Portal>, share: bool) -> Reply<()> {
+    node(&portal)?.set_shares_tabs(share).map_err(show)?;
+    changed(&app);
+    Ok(())
+}
+
+/// Opens tabs that were open on another device: all of them, or the one with
+/// this address.
+#[tauri::command]
+pub fn open_saved_tabs(
+    app: AppHandle,
+    portal: State<'_, Portal>,
+    device: String,
+    url: Option<String>,
+) -> Reply<()> {
+    let node = node(&portal)?;
+    let saved = node.saved_tabs().map_err(show)?;
+    let peers = node.peers().map_err(show)?;
+    let gone = "those tabs are no longer there";
+    let mut saved = (saved.into_iter())
+        .find(|s| s.peer.to_string() == device)
+        .ok_or(gone)?;
+    if let Some(url) = url {
+        let tab = (saved.workspace.tabs())
+            .find(|t| t.url == url)
+            .ok_or(gone)?;
+        let tab = workspace::Tab {
+            pinned: false,
+            group: None,
+            ..tab.clone()
+        };
+        saved.workspace = workspace::Workspace {
+            windows: vec![workspace::Window {
+                tabs: vec![tab],
+                groups: vec![],
+            }],
+            loose: true,
+        };
+    }
+    let from = (peers.into_iter())
+        .find(|p| p.peer.id == saved.peer)
+        .map(|p| p.peer.name)
+        .ok_or(gone)?;
+    let id = portal.lock().receive(from, saved.workspace);
+    open_workspace(app, portal, id)
+}
+
+/// Lets the user pick files, which are then treated like dropped ones.
+#[tauri::command]
+pub fn choose_files(app: AppHandle) {
+    let chosen = app.clone();
+    app.dialog().file().pick_files(move |files| {
+        let paths = files.into_iter().flatten();
+        let paths: Vec<_> = paths.filter_map(|f| f.into_path().ok()).collect();
+        if !paths.is_empty() {
+            // The answer arrives outside the async runtime, which sending needs.
+            tauri::async_runtime::spawn(async move { state::choose(&chosen, paths) });
+        }
+    });
+}
+
+/// Sends the chosen files to a device, or forgets them if there is no device.
+#[tauri::command]
+pub async fn send_chosen(
+    app: AppHandle,
+    portal: State<'_, Portal>,
+    device: Option<String>,
+) -> Reply<()> {
+    let node = node(&portal)?;
+    let paths = std::mem::take(&mut portal.lock().chosen);
+    changed(&app);
+    if let Some(device) = device {
+        let id = device.parse().map_err(|_| "unknown device".to_string())?;
+        node.send_files(id, paths).map_err(show)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_transfer(portal: State<'_, Portal>, id: u64) -> Reply<()> {
+    node(&portal)?.cancel_transfer(id);
+    Ok(())
+}
+
+/// Shows a received file in Finder or File Explorer.
+#[tauri::command]
+pub fn show_transfer(app: AppHandle, portal: State<'_, Portal>, id: u64) -> Reply<()> {
+    let path = (portal.lock().transfers.iter())
+        .find(|t| t.id == id)
+        .and_then(|t| match &t.state {
+            TransferState::Done(saved) => saved.first().cloned(),
+            _ => None,
+        })
+        .ok_or("That file is no longer listed.")?;
+    if !path.exists() {
+        return Err("That file was moved or deleted.".into());
+    }
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_transfers(app: AppHandle, portal: State<'_, Portal>) {
+    portal.lock().transfers.retain(state::running);
+    changed(&app);
+}
+
+#[tauri::command]
+pub fn starts_at_login(app: AppHandle) -> Reply<bool> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_starts_at_login(app: AppHandle, on: bool) -> Reply<()> {
+    let login = app.autolaunch();
+    if on { login.enable() } else { login.disable() }.map_err(|e| e.to_string())
+}
+
 fn node(portal: &Portal) -> Reply<Node> {
     portal
         .lock()
@@ -190,10 +398,13 @@ fn node(portal: &Portal) -> Reply<Node> {
 }
 
 fn show(e: anyhow::Error) -> String {
-    let text = format!("{e:#}");
+    capitalized(&format!("{e:#}"))
+}
+
+fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => text,
+        None => String::new(),
     }
 }
