@@ -1,25 +1,33 @@
 # Portal
 
-Portal makes your Mac and Windows computers feel like one workspace. Copy text on one and paste it on the other, or send a whole Chrome window across.
+Portal makes your Mac and Windows computers feel like one workspace. Copy text on one and paste it on the other, send files, or open the Chrome tabs you left on the other one.
 
 Devices talk to each other directly and every connection is encrypted. There are no accounts, and Portal has no server that stores your data.
 
 ## Status
 
-An early test version. Working today: pairing by link, the device list, text clipboard sync, and sending Chrome tabs and tab groups. Next: file transfer.
+An early test version. Working today: pairing by link, the device list, text clipboard sync, sending files and folders, sending Chrome tabs and tab groups, and opening another device's tabs while it is off.
+
+## Sending files
+
+Drop files or folders on Portal's window, or choose **Choose files**. They arrive in the other computer's Downloads folder, and never replace a file that is already there. A transfer that is cancelled or cut off leaves nothing behind, and can't be resumed. Shortcuts and links inside folders are left out.
 
 ## Sending Chrome tabs
 
 1. In Portal, choose **Add Portal to Chrome** and follow the steps. Do this on both computers.
-2. In Chrome, click the Portal icon in the toolbar and choose a device.
+2. In Chrome, click the Portal icon in the toolbar. Pick this tab, this window or all windows, and then a device. To send a few tabs, select them first with Cmd or Ctrl and a click.
 3. On the other computer, choose **Open in Chrome**.
 
 Pages, order, pinned tabs and groups move across. Logins, half-filled forms and page history don't. Incognito windows are never sent.
+
+Each device also keeps a copy of the tabs that are open on your others, under **Tabs on your other devices**. You can open one or all of them while the other device is off. The copy is from the last time both were connected.
 
 ## What to know
 
 - Both devices must be on, with Portal open. Text copied while a device is offline isn't sent to it later.
 - Portal skips text that a password manager marks as private. It can't recognise a password copied from an ordinary document, so pause sync before copying one.
+- Your paired devices store the addresses and titles of your open tabs, unencrypted. To stop that and delete the copies, turn off **Save this device's tabs on my other devices**. A device that is offline deletes its copy when it next connects.
+- Anyone who can use a paired device can send files to yours without asking. Remove devices you no longer have.
 - Clipboard history holds the last 25 items in memory, and is gone when you quit.
 - When devices can't connect directly, iroh's public relays pass the encrypted data along. Relays can't read it, but they can see IP addresses and how much was sent.
 
