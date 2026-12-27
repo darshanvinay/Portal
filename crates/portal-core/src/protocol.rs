@@ -13,6 +13,8 @@ use crate::workspace::Workspace;
 pub const PAIR_ALPN: &[u8] = b"portal/pair/1";
 /// Used between devices that already trust each other.
 pub const SYNC_ALPN: &[u8] = b"portal/sync/1";
+/// Used for one file transfer between devices that trust each other.
+pub const FILE_ALPN: &[u8] = b"portal/file/1";
 
 /// The largest text Portal syncs, in bytes.
 pub const MAX_TEXT: usize = 1024 * 1024;
@@ -45,6 +47,13 @@ pub enum Message {
     },
     Workspace {
         workspace: Workspace,
+    },
+    /// The sender's open tabs, for use while it is off. `None` means that it no
+    /// longer shares them.
+    OpenTabs {
+        workspace: Option<Workspace>,
+        /// Seconds since the tabs last changed.
+        age: u64,
     },
     /// A message from a newer version of Portal. It is ignored.
     #[serde(other)]

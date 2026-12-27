@@ -3,11 +3,13 @@
 //! Two paired devices share one connection. The device with the smaller ID
 //! always starts it, so both never call each other at once.
 
+mod transfer;
+
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, atomic::AtomicU64},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -27,13 +29,15 @@ use tokio::{
 
 use crate::{
     protocol::{
-        MAX_TEXT, Message, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN, clean_name, read_frame,
-        write_frame,
+        FILE_ALPN, MAX_TEXT, Message, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN, clean_name,
+        read_frame, write_frame,
     },
     ticket::PairingTicket,
-    trust::{Peer, TrustStore},
+    trust::{Peer, SavedTabs, TrustStore},
     workspace::Workspace,
 };
+
+pub use transfer::{Transfer, TransferState};
 
 /// How long a pairing link works.
 pub const LINK_LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -60,6 +64,8 @@ pub struct Config {
     pub name: String,
     /// The file that holds the device list.
     pub trust_db: PathBuf,
+    /// The folder for received files.
+    pub downloads: PathBuf,
     pub network: Network,
 }
 
@@ -80,6 +86,10 @@ pub enum Event {
         from: String,
         workspace: Workspace,
     },
+    /// Another device's open tabs changed.
+    TabsChanged,
+    /// A transfer started, moved on or ended.
+    Transfer(Transfer),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +109,11 @@ struct Inner {
     offer: Mutex<Option<Offer>>,
     sessions: Mutex<HashMap<EndpointId, Session>>,
     dialers: Mutex<HashMap<EndpointId, AbortHandle>>,
+    /// This device's open tabs, and when they last changed.
+    open_tabs: Mutex<Option<(Workspace, Instant)>>,
+    downloads: PathBuf,
+    transfers: Mutex<HashMap<u64, transfer::Running>>,
+    next_transfer: AtomicU64,
 }
 
 /// The pairing link that is currently valid.
@@ -127,6 +142,10 @@ impl Node {
             offer: Mutex::default(),
             sessions: Mutex::default(),
             dialers: Mutex::default(),
+            open_tabs: Mutex::default(),
+            downloads: config.downloads,
+            transfers: Mutex::default(),
+            next_transfer: AtomicU64::new(1),
         }));
         tokio::spawn(node.clone().accept_loop());
         for peer in node.0.trust.all()? {
@@ -234,6 +253,7 @@ impl Node {
         if let Some(session) = lock(&self.0.sessions).remove(&id) {
             session.conn.close(CLOSE_REFUSED, b"removed");
         }
+        self.cancel_transfers_with(id);
         self.emit(Event::PeersChanged);
         Ok(())
     }
@@ -262,10 +282,68 @@ impl Node {
             .context("that device is offline")
     }
 
+    /// Tells the other devices which tabs are open here, so that they can open
+    /// them while this device is off.
+    pub fn share_tabs(&self, workspace: Workspace) -> Result<()> {
+        let Some(workspace) = workspace.shortened() else {
+            // Chrome has no pages open, or is closing. The last tabs are worth more.
+            return Ok(());
+        };
+        {
+            let mut open = lock(&self.0.open_tabs);
+            if open.as_ref().is_some_and(|(old, _)| *old == workspace) {
+                return Ok(());
+            }
+            *open = Some((workspace, Instant::now()));
+        }
+        self.announce_tabs()
+    }
+
+    pub fn shares_tabs(&self) -> Result<bool> {
+        self.0.trust.shares_tabs()
+    }
+
+    /// Turning this off also makes the other devices forget the tabs, at once or
+    /// when they next connect.
+    pub fn set_shares_tabs(&self, share: bool) -> Result<()> {
+        self.0.trust.set_shares_tabs(share)?;
+        self.announce_tabs()
+    }
+
+    /// The open tabs of every device that shares them.
+    pub fn saved_tabs(&self) -> Result<Vec<SavedTabs>> {
+        self.0.trust.saved_tabs()
+    }
+
+    fn announce_tabs(&self) -> Result<()> {
+        if let Some(message) = self.tabs_message()? {
+            for session in lock(&self.0.sessions).values() {
+                let _ = session.outbox.try_send(message.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Nothing if the tabs aren't known yet, because Chrome hasn't connected.
+    fn tabs_message(&self) -> Result<Option<Message>> {
+        if !self.shares_tabs()? {
+            return Ok(Some(Message::OpenTabs {
+                workspace: None,
+                age: 0,
+            }));
+        }
+        let open = lock(&self.0.open_tabs);
+        Ok(open.as_ref().map(|(workspace, changed)| Message::OpenTabs {
+            workspace: Some(workspace.clone()),
+            age: changed.elapsed().as_secs(),
+        }))
+    }
+
     pub async fn shutdown(&self) {
         for (_, dialer) in lock(&self.0.dialers).drain() {
             dialer.abort();
         }
+        self.stop_transfers().await;
         self.0.endpoint.close().await;
     }
 
@@ -292,6 +370,7 @@ impl Node {
                 let result = match conn.alpn() {
                     PAIR_ALPN => node.answer_pairing(&conn).await,
                     SYNC_ALPN => node.answer_sync(&conn).await,
+                    FILE_ALPN => node.answer_files(&conn).await,
                     _ => Ok(()),
                 };
                 if let Err(e) = result {
@@ -440,6 +519,9 @@ impl Node {
             // Checked while holding the lock, so that `remove` can't run between
             // the check and the insert and leave a removed device connected.
             ensure!(self.0.trust.get(id)?.is_some(), "no longer paired");
+            if let Some(message) = self.tabs_message()? {
+                let _ = outbox.try_send(message);
+            }
             let session = Session {
                 conn: conn.clone(),
                 outbox,
@@ -471,6 +553,13 @@ impl Node {
                             from: name.clone(),
                             workspace,
                         });
+                    }
+                    Message::OpenTabs { workspace, age }
+                        if workspace.as_ref().is_none_or(|w| w.check().is_ok()) =>
+                    {
+                        let changed = now().saturating_sub_unsigned(age);
+                        self.0.trust.save_tabs(id, workspace.as_ref(), changed)?;
+                        self.emit(Event::TabsChanged);
                     }
                     _ => {}
                 }
@@ -509,7 +598,11 @@ async fn open_endpoint(config: &Config, trust: &TrustStore) -> Result<Endpoint> 
     let configure = |builder: iroh::endpoint::Builder| {
         builder
             .secret_key(config.key.clone())
-            .alpns(vec![PAIR_ALPN.to_vec(), SYNC_ALPN.to_vec()])
+            .alpns(vec![
+                PAIR_ALPN.to_vec(),
+                SYNC_ALPN.to_vec(),
+                FILE_ALPN.to_vec(),
+            ])
             .transport_config(transport.clone())
     };
     if let Network::Only(addr) = config.network {

@@ -1,10 +1,10 @@
 //! Runs two or three complete devices on this computer and connects them.
 
-use std::{net::UdpSocket, time::Duration};
+use std::{fs, net::UdpSocket, path::PathBuf, time::Duration};
 
 use iroh::{SecretKey, endpoint::presets};
 use portal_core::{
-    node::{Config, Event, Network, Node},
+    node::{Config, Event, Network, Node, Transfer, TransferState},
     protocol::SYNC_ALPN,
     workspace::{Tab, Window, Workspace},
 };
@@ -79,6 +79,44 @@ impl Device {
         .await
     }
 
+    fn downloads(&self) -> PathBuf {
+        self.dir.path().join("Downloads")
+    }
+
+    /// Everything in the download folder, hidden files included.
+    fn downloaded(&self) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(self.downloads())
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    async fn nothing_left_behind(&self) {
+        timeout(Duration::from_secs(5), async {
+            while !self.downloaded().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("unfinished files were left behind");
+    }
+
+    async fn transfer(&mut self, pick: impl Fn(&Transfer) -> bool) -> Transfer {
+        self.wait(|e| match e {
+            Event::Transfer(t) if pick(&t) => Some(t),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn transfer_ends(&mut self) -> Transfer {
+        self.transfer(|t| !matches!(t.state, TransferState::Starting | TransferState::Moving))
+            .await
+    }
+
     async fn answer_pairing(&mut self, approve: bool) {
         let reply = self
             .wait(|e| match e {
@@ -102,6 +140,7 @@ async fn start(
             key: key.clone(),
             name: name.into(),
             trust_db: dir.path().join("portal.db"),
+            downloads: dir.path().join("Downloads"),
             network: Network::Only(([127, 0, 0, 1], port).into()),
         };
         match Node::start(config).await {
@@ -144,6 +183,7 @@ async fn text_goes_both_ways_and_survives_restarts() {
             }],
             groups: vec![],
         }],
+        loose: false,
     };
     mac.node.send_workspace(pc.node.id(), tabs.clone()).unwrap();
     let received = pc
@@ -173,6 +213,61 @@ async fn text_goes_both_ways_and_survives_restarts() {
     .await
     .unwrap();
     assert_eq!(text, "again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_tabs_stay_available_while_a_device_is_off() {
+    let (mac, mut pc) = paired().await;
+    let page = |url: &str| Workspace {
+        windows: vec![Window {
+            tabs: vec![Tab {
+                url: url.into(),
+                ..Tab::default()
+            }],
+            groups: vec![],
+        }],
+        loose: false,
+    };
+    let saved = |d: &Device| d.node.saved_tabs().unwrap();
+    let changed = |e| matches!(e, Event::TabsChanged).then_some(());
+
+    mac.node.share_tabs(page("https://a.example/")).unwrap();
+    pc.wait(changed).await;
+    assert_eq!(saved(&pc)[0].workspace, page("https://a.example/"));
+    // Closing Chrome must not wipe the copy.
+    mac.node.share_tabs(Workspace::default()).unwrap();
+
+    mac.node.shutdown().await;
+    pc.wait_until_online(false).await;
+    pc.restart().await;
+    assert_eq!(saved(&pc)[0].workspace, page("https://a.example/"));
+    pc.node.remove(mac.node.id()).unwrap();
+    assert!(saved(&pc).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_tabs_can_be_kept_private() {
+    let (mac, mut pc) = paired().await;
+    let page = Workspace {
+        windows: vec![Window {
+            tabs: vec![Tab {
+                url: "https://a.example/".into(),
+                ..Tab::default()
+            }],
+            groups: vec![],
+        }],
+        loose: false,
+    };
+    let changed = |e| matches!(e, Event::TabsChanged).then_some(());
+    mac.node.share_tabs(page).unwrap();
+    pc.wait(changed).await;
+    assert_eq!(pc.node.saved_tabs().unwrap().len(), 1);
+    mac.node.set_shares_tabs(false).unwrap();
+    pc.wait(changed).await;
+    assert!(pc.node.saved_tabs().unwrap().is_empty());
+    mac.node.set_shares_tabs(true).unwrap();
+    pc.wait(changed).await;
+    assert_eq!(pc.node.saved_tabs().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -219,4 +314,85 @@ async fn strangers_and_removed_devices_are_refused() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     pc.wait_until_online(false).await;
     assert_eq!(mac.node.send_clipboard("secret"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_and_folders_arrive_intact() {
+    let (mut mac, mut pc) = paired().await;
+    let source = mac.dir.path().join("Trip");
+    fs::create_dir_all(source.join("photos/empty")).unwrap();
+    let big: Vec<u8> = (0..5_000_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(source.join("photos/big.bin"), &big).unwrap();
+    fs::write(source.join("nothing.txt"), "").unwrap();
+    let note = mac.dir.path().join("note.txt");
+    fs::write(&note, "hello").unwrap();
+
+    for name in ["Trip", "Trip (1)"] {
+        mac.node
+            .send_files(pc.node.id(), vec![source.clone(), note.clone()])
+            .unwrap();
+        let sent = mac.transfer_ends().await;
+        assert_eq!(sent.state, TransferState::Done(vec![]));
+        assert_eq!((sent.items, sent.done), (2, 5_000_005));
+        let received = pc.transfer_ends().await;
+        let TransferState::Done(saved) = received.state else {
+            panic!("{received:?}");
+        };
+        assert_eq!((saved.len(), received.peer.as_str()), (2, "Mac"));
+        let folder = pc.downloads().join(name);
+        assert!(fs::read(folder.join("photos/big.bin")).unwrap() == big);
+        assert_eq!(fs::read(folder.join("nothing.txt")).unwrap(), b"");
+        assert!(folder.join("photos/empty").is_dir());
+    }
+    assert_eq!(
+        fs::read(pc.downloads().join("note (1).txt")).unwrap(),
+        b"hello"
+    );
+    timeout(Duration::from_secs(5), async {
+        while pc.downloaded().len() != 4 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("only the files themselves should remain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_transfer_leaves_nothing_behind() {
+    let (mut mac, mut pc) = paired().await;
+    let source = mac.dir.path().join("large.bin");
+    // Far larger than what can arrive before the test cancels it.
+    let file = fs::File::create(&source).unwrap();
+    file.set_len(8 << 30).unwrap();
+    let started = |t: &Transfer| t.done > 0;
+
+    // Either side can cancel, and both find out.
+    for sender_cancels in [true, false] {
+        mac.node
+            .send_files(pc.node.id(), vec![source.clone()])
+            .unwrap();
+        let sending = mac.transfer(started).await;
+        let receiving = pc.transfer(started).await;
+        if sender_cancels {
+            mac.node.cancel_transfer(sending.id);
+        } else {
+            pc.node.cancel_transfer(receiving.id);
+        }
+        assert_eq!(mac.transfer_ends().await.state, TransferState::Cancelled);
+        assert_eq!(pc.transfer_ends().await.state, TransferState::Cancelled);
+        pc.nothing_left_behind().await;
+    }
+
+    // Removing a device stops its transfers too.
+    mac.node.send_files(pc.node.id(), vec![source]).unwrap();
+    pc.transfer(started).await;
+    pc.node.remove(mac.node.id()).unwrap();
+    assert_eq!(pc.transfer_ends().await.state, TransferState::Cancelled);
+    pc.nothing_left_behind().await;
+
+    let gone = mac.dir.path().join("gone.txt");
+    mac.transfer_ends().await;
+    mac.node.send_files(pc.node.id(), vec![gone]).unwrap();
+    let failed = mac.transfer_ends().await.state;
+    assert!(matches!(failed, TransferState::Failed(_)), "{failed:?}");
 }
