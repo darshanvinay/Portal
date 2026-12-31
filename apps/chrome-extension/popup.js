@@ -2,7 +2,10 @@ const list = document.getElementById("devices");
 const status = document.getElementById("status");
 let sending = false;
 
+const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
 function show(devices) {
+  showOpen(devices);
   list.replaceChildren(
     ...devices.map((device) => {
       const button = document.createElement("button");
@@ -19,6 +22,36 @@ function show(devices) {
   }
 }
 
+/** Lists the windows of the other devices, each of which opens here with a click. */
+function showOpen(devices) {
+  const parts = devices
+    .filter((device) => device.windows.length > 0)
+    .flatMap((device) => {
+      const title = document.createElement("h1");
+      title.textContent = `Open from ${device.name}`;
+      const windows = document.createElement("div");
+      windows.append(...device.windows.map((window, i) => windowButton(device, window, i)));
+      return [title, windows];
+    });
+  document.getElementById("open").replaceChildren(...parts);
+}
+
+function windowButton(device, window, i) {
+  const button = document.createElement("button");
+  button.className = "window";
+  const groups = window.groups.length > 0 ? `: ${window.groups.join(", ")}` : "";
+  button.textContent = `Window with ${count(window.tabs, "tab")}${groups}`;
+  const titles = document.createElement("small");
+  titles.textContent = window.titles.join(", ");
+  button.append(titles);
+  button.onclick = async () => {
+    status.textContent = "Opening…";
+    const { error } = await chrome.runtime.sendMessage({ type: "fetch", device: device.id, window: i });
+    status.textContent = error ?? "";
+  };
+  return button;
+}
+
 async function send(device, devices) {
   sending = true;
   show(devices);
@@ -32,7 +65,7 @@ async function send(device, devices) {
     status.textContent = result.error;
     return;
   }
-  const tabs = result.sent === 1 ? "1 tab" : `${result.sent} tabs`;
+  const tabs = count(result.sent, "tab");
   const skipped = result.skipped > 0 ? ` Skipped ${result.skipped} that can't be opened elsewhere.` : "";
   status.textContent = `Sent ${tabs} to ${device.name}.${skipped}`;
 }

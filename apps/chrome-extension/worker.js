@@ -81,20 +81,28 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   } else if (message.type === "send") {
     send(message.device, message.what, message.windowId).then(reply);
     return true; // The reply comes later
+  } else if (message.type === "fetch") {
+    ask({ type: "fetch", device: message.device, window: message.window }).then((error) => reply({ error }));
+    return true;
   }
 });
+
+/** Asks the app to do something. Returns the error, if there is one. */
+async function ask(message) {
+  if (!port) return "Portal isn't running.";
+  const request = nextRequest++;
+  return new Promise((answer) => {
+    waiting.set(request, answer);
+    port.postMessage({ ...message, request });
+  });
+}
 
 /** Returns `{ error }` or `{ sent, skipped }`. */
 async function send(device, what, windowId) {
   const { workspace, skipped } = await capture(what, windowId);
   const sent = workspace.windows.reduce((n, w) => n + w.tabs.length, 0);
   if (sent === 0) return { error: "There are no web pages to send." };
-  if (!port) return { error: "Portal isn't running." };
-  const request = nextRequest++;
-  const error = await new Promise((answer) => {
-    waiting.set(request, answer);
-    port.postMessage({ type: "send", request, device, workspace });
-  });
+  const error = await ask({ type: "send", device, workspace });
   return error ? { error } : { sent, skipped };
 }
 
