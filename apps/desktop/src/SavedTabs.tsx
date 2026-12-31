@@ -31,7 +31,14 @@ export function SavedTabs({ state }: { state: Snapshot }) {
           checked={state.sharesTabs}
           onChange={(e) => portal.setSharesTabs(e.target.checked)}
         />
-        Save this device's tabs on my other devices
+        <span>
+          Save this device's tabs on my other devices
+          {state.sharesTabs && state.storesTabsOnline && (
+            <small className="quiet note">
+              Includes an encrypted online copy that only they can read.
+            </small>
+          )}
+        </span>
       </label>
     </section>
   );

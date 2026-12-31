@@ -132,6 +132,9 @@ details[open] > summary {
 .saved .clip:hover .text {
   color: var(--accent);
 }
+small.note {
+  display: block;
+}
 h3 small {
   display: block;
   font-weight: normal;

@@ -74,6 +74,8 @@ export type Snapshot = {
   workspaces: Workspace[];
   /** Whether the other devices keep a copy of this device's open tabs. */
   sharesTabs: boolean;
+  /** Whether an encrypted copy of them is kept online. */
+  storesTabsOnline: boolean;
   savedTabs: SavedTabs[];
   /** Whether files are being held over the window. */
   dragging: boolean;
