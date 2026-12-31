@@ -7,11 +7,13 @@
 //! - [`node`]: connections, pairing and online status.
 //! - [`workspace`]: Chrome windows, tabs and groups.
 //! - [`files`]: reading files to send, and saving received ones.
+//! - [`mailbox`]: an encrypted online copy of the open tabs.
 //! - [`clipboard`]: noticing and applying clipboard changes.
 
 pub mod clipboard;
 pub mod files;
 pub mod identity;
+pub mod mailbox;
 pub mod node;
 pub mod protocol;
 pub mod ticket;
