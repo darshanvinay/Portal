@@ -20,7 +20,7 @@ Drop files or folders on Portal's window, or choose **Choose files**. They arriv
 
 Pages, order, pinned tabs and groups move across. Logins, half-filled forms and page history don't. Incognito windows are never sent.
 
-Each device also keeps a copy of the tabs that are open on your others, under **Tabs on your other devices**. You can open one or all of them while the other device is off. The copy is from the last time both were connected.
+Each device also keeps a copy of the tabs that are open on your others, under **Open windows on your other devices**. Open a whole window with its groups, or one tab, while the other device is on or off. The Portal icon in Chrome lists the same windows. You don't have to touch the other device. The copy is from the last time both were connected.
 
 ## What to know
 
