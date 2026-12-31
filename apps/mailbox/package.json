@@ -1,0 +1,14 @@
+{
+  "name": "portal-mailbox",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Holds encrypted copies of open tabs for Portal",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}
