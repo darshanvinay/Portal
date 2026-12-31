@@ -21,6 +21,10 @@ use tokio::sync::oneshot;
 
 use crate::chrome::{self, Link, ToChrome};
 
+/// The server in `apps/mailbox`, which holds encrypted copies of open tabs.
+/// `PORTAL_MAILBOX` replaces it, for testing.
+const MAILBOX: Option<&str> = None;
+
 const MAX_CLIPS: usize = 25;
 const MAX_WORKSPACES: usize = 10;
 const MAX_TRANSFERS: usize = 50;
@@ -322,6 +326,13 @@ pub fn saved_tabs(
     Ok((peer.peer.name, tabs))
 }
 
+/// The user is about to look at the other devices' tabs, so get the latest.
+pub fn refresh_tabs(app: &AppHandle) {
+    if let Some(node) = &app.state::<Portal>().lock().node {
+        node.refresh_tabs();
+    }
+}
+
 /// Tells Chrome about the other devices and their open tabs.
 fn tell_chrome(app: &AppHandle) {
     let devices = chrome::devices(app);
@@ -380,6 +391,9 @@ async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
             .download_dir()
             .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))?,
         network: Network::Internet,
+        mailbox_url: std::env::var("PORTAL_MAILBOX")
+            .ok()
+            .or(MAILBOX.map(Into::into)),
     })
     .await?;
     {

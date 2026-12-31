@@ -50,6 +50,8 @@ enum FromChrome {
         device: String,
         workspace: Workspace,
     },
+    /// The user opened the extension's popup.
+    Refresh,
     /// The user picked a window that is open on another device.
     Fetch {
         request: u64,
@@ -223,6 +225,7 @@ async fn talk(app: AppHandle, stream: AsyncStream) {
                         .map(|e| format!("{e:#}"));
                     let _ = link.send(ToChrome::Sent { request, error });
                 }
+                FromChrome::Refresh => state::refresh_tabs(&app),
                 FromChrome::Fetch {
                     request,
                     device,

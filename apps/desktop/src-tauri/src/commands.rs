@@ -32,6 +32,7 @@ pub struct Snapshot {
     chrome_outdated: bool,
     workspaces: Vec<Workspace>,
     shares_tabs: bool,
+    stores_tabs_online: bool,
     saved_tabs: Vec<SavedTabs>,
     dragging: bool,
     chosen: Vec<String>,
@@ -121,6 +122,7 @@ pub fn snapshot(portal: State<'_, Portal>) -> Reply<Snapshot> {
         chrome_connected: inner.chrome_connected(),
         chrome_outdated: inner.chrome_outdated(),
         shares_tabs: node.shares_tabs().map_err(show)?,
+        stores_tabs_online: node.has_mailbox(),
         saved_tabs: (node.saved_tabs().map_err(show)?.into_iter())
             .map(|s| SavedTabs {
                 device: s.peer.to_string(),

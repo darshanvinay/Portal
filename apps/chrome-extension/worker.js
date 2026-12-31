@@ -77,6 +77,7 @@ function tellPopup() {
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   if (message.type === "hello") {
     connect();
+    port?.postMessage({ type: "refresh" });
     reply({ devices });
   } else if (message.type === "send") {
     send(message.device, message.what, message.windowId).then(reply);

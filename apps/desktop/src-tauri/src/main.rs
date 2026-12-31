@@ -90,6 +90,7 @@ fn main() {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            WindowEvent::Focused(true) => state::refresh_tabs(window.app_handle()),
             WindowEvent::DragDrop(event) => dragged(window.app_handle(), event),
             _ => {}
         })
