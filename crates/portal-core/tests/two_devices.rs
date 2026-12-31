@@ -11,6 +11,8 @@ use portal_core::{
 use tempfile::TempDir;
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
+mod mailbox_server;
+
 struct Device {
     node: Node,
     events: UnboundedReceiver<Event>,
@@ -18,10 +20,15 @@ struct Device {
     name: &'static str,
     port: u16,
     dir: TempDir,
+    mailbox: Option<String>,
 }
 
 impl Device {
     async fn new(name: &'static str) -> Self {
+        Self::with_mailbox(name, None).await
+    }
+
+    async fn with_mailbox(name: &'static str, mailbox: Option<String>) -> Self {
         let port = UdpSocket::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -29,7 +36,7 @@ impl Device {
             .port();
         let key = SecretKey::generate();
         let dir = TempDir::new().unwrap();
-        let (node, events) = start(&key, name, port, &dir).await;
+        let (node, events) = start(&key, name, port, &dir, &mailbox).await;
         Self {
             node,
             events,
@@ -37,6 +44,7 @@ impl Device {
             name,
             port,
             dir,
+            mailbox,
         }
     }
 
@@ -45,7 +53,8 @@ impl Device {
         // The old node must be dropped before its port can be used again.
         let spare = Device::new("spare").await;
         (self.node, self.events) = (spare.node, spare.events);
-        (self.node, self.events) = start(&self.key, self.name, self.port, &self.dir).await;
+        (self.node, self.events) =
+            start(&self.key, self.name, self.port, &self.dir, &self.mailbox).await;
     }
 
     /// Waits for the first event that `pick` accepts.
@@ -133,6 +142,7 @@ async fn start(
     name: &str,
     port: u16,
     dir: &TempDir,
+    mailbox: &Option<String>,
 ) -> (Node, UnboundedReceiver<Event>) {
     let mut tries = 0;
     loop {
@@ -142,6 +152,7 @@ async fn start(
             trust_db: dir.path().join("portal.db"),
             downloads: dir.path().join("Downloads"),
             network: Network::Only(([127, 0, 0, 1], port).into()),
+            mailbox_url: mailbox.clone(),
         };
         match Node::start(config).await {
             Ok(started) => return started,
@@ -154,8 +165,10 @@ async fn start(
 }
 
 async fn paired() -> (Device, Device) {
-    let mut mac = Device::new("Mac").await;
-    let pc = Device::new("PC").await;
+    pair(Device::new("Mac").await, Device::new("PC").await).await
+}
+
+async fn pair(mut mac: Device, pc: Device) -> (Device, Device) {
     let link = mac.node.create_link().await.unwrap();
     let (name, ()) = tokio::join!(pc.node.pair(&link), mac.answer_pairing(true));
     assert_eq!(name.unwrap(), "Mac");
@@ -414,4 +427,88 @@ async fn a_stopped_transfer_leaves_nothing_behind() {
     mac.node.send_files(pc.node.id(), vec![gone]).unwrap();
     let failed = mac.transfer_ends().await.state;
     assert!(matches!(failed, TransferState::Failed(_)), "{failed:?}");
+}
+
+fn page(url: &str) -> Workspace {
+    Workspace {
+        windows: vec![Window {
+            tabs: vec![Tab {
+                url: url.into(),
+                ..Tab::default()
+            }],
+            groups: vec![],
+        }],
+        loose: false,
+    }
+}
+
+async fn wait_for_tabs(device: &Device, url: Option<&str>) {
+    let result = timeout(Duration::from_secs(30), async {
+        loop {
+            let saved = device.node.saved_tabs().unwrap();
+            if saved.first().map(|s| s.workspace.clone()) == url.map(page) {
+                return;
+            }
+            device.node.refresh_tabs();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    assert!(result.await.is_ok(), "expected {url:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tabs_arrive_even_if_the_devices_are_never_on_together() {
+    let url = mailbox_server::start().await;
+    let (mut mac, mut pc) = pair(
+        Device::with_mailbox("Mac", Some(url.clone())).await,
+        Device::with_mailbox("PC", Some(url)).await,
+    )
+    .await;
+    pc.node.share_tabs(page("https://old.example/")).unwrap();
+    wait_for_tabs(&mac, Some("https://old.example/")).await;
+    mac.node.shutdown().await;
+
+    // The Mac is off, and misses this.
+    pc.node.share_tabs(page("https://new.example/")).unwrap();
+    pc.node.shutdown().await;
+    mac.restart().await;
+    wait_for_tabs(&mac, Some("https://new.example/")).await;
+    mac.node.shutdown().await;
+
+    // Turning sharing off reaches it the same way.
+    pc.restart().await;
+    pc.node.set_shares_tabs(false).unwrap();
+    pc.node.shutdown().await;
+    mac.restart().await;
+    wait_for_tabs(&mac, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_can_not_read_the_online_copy() {
+    let url = mailbox_server::start().await;
+    let (mac, pc) = pair(
+        Device::with_mailbox("Mac", Some(url.clone())).await,
+        Device::with_mailbox("PC", Some(url.clone())).await,
+    )
+    .await;
+    // Another device stays paired, so the PC keeps writing.
+    let phone = Device::with_mailbox("Phone", Some(url)).await;
+    let (pc, phone) = pair_more(pc, phone).await;
+    pc.node.share_tabs(page("https://before.example/")).unwrap();
+    wait_for_tabs(&mac, Some("https://before.example/")).await;
+
+    pc.node.remove(mac.node.id()).unwrap();
+    mac.wait_until_online(false).await;
+    pc.node.share_tabs(page("https://after.example/")).unwrap();
+    wait_for_tabs(&phone, Some("https://after.example/")).await;
+    // The old mailbox now says that there is nothing to see.
+    wait_for_tabs(&mac, None).await;
+}
+
+async fn pair_more(mut first: Device, second: Device) -> (Device, Device) {
+    let link = first.node.create_link().await.unwrap();
+    let (name, ()) = tokio::join!(second.node.pair(&link), first.answer_pairing(true));
+    name.unwrap();
+    second.wait_until_online(true).await;
+    (first, second)
 }
