@@ -7,7 +7,7 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::workspace::Workspace;
+use crate::{mailbox::Address, workspace::Workspace};
 
 /// Used once, to introduce two devices.
 pub const PAIR_ALPN: &[u8] = b"portal/pair/1";
@@ -54,6 +54,14 @@ pub enum Message {
         workspace: Option<Workspace>,
         /// Seconds since the tabs last changed.
         age: u64,
+        /// Goes up with every change. In milliseconds since 1970, by the
+        /// sender's clock.
+        #[serde(default)]
+        version: u64,
+    },
+    /// Where the sender keeps an online copy of its open tabs.
+    Mailbox {
+        address: Address,
     },
     /// A message from a newer version of Portal. It is ignored.
     #[serde(other)]

@@ -3,6 +3,7 @@
 //! Two paired devices share one connection. The device with the smaller ID
 //! always starts it, so both never call each other at once.
 
+mod tabs;
 mod transfer;
 
 use std::{
@@ -22,12 +23,13 @@ use iroh::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot},
     task::AbortHandle,
     time::{sleep, timeout},
 };
 
 use crate::{
+    mailbox::Server,
     protocol::{
         FILE_ALPN, MAX_TEXT, Message, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN, clean_name,
         read_frame, write_frame,
@@ -67,6 +69,8 @@ pub struct Config {
     /// The folder for received files.
     pub downloads: PathBuf,
     pub network: Network,
+    /// The server for the online copy of the open tabs, if there is one.
+    pub mailbox_url: Option<String>,
 }
 
 pub enum Event {
@@ -109,8 +113,14 @@ struct Inner {
     offer: Mutex<Option<Offer>>,
     sessions: Mutex<HashMap<EndpointId, Session>>,
     dialers: Mutex<HashMap<EndpointId, AbortHandle>>,
-    /// This device's open tabs, and when they last changed.
-    open_tabs: Mutex<Option<(Workspace, Instant)>>,
+    open_tabs: Mutex<tabs::OpenTabs>,
+    mailbox: Option<Server>,
+    /// The tasks that keep the online copies up to date.
+    tab_tasks: Mutex<Vec<AbortHandle>>,
+    /// Wakes the task that writes the online copy.
+    upload: Notify,
+    /// Wakes the task that reads the online copies of other devices.
+    download: Notify,
     downloads: PathBuf,
     transfers: Mutex<HashMap<u64, transfer::Running>>,
     next_transfer: AtomicU64,
@@ -143,10 +153,15 @@ impl Node {
             sessions: Mutex::default(),
             dialers: Mutex::default(),
             open_tabs: Mutex::default(),
+            mailbox: config.mailbox_url.as_deref().map(Server::new).transpose()?,
+            tab_tasks: Mutex::default(),
+            upload: Notify::new(),
+            download: Notify::new(),
             downloads: config.downloads,
             transfers: Mutex::default(),
             next_transfer: AtomicU64::new(1),
         }));
+        node.start_tabs()?;
         tokio::spawn(node.clone().accept_loop());
         for peer in node.0.trust.all()? {
             node.keep_connected(peer.id);
@@ -254,6 +269,7 @@ impl Node {
             session.conn.close(CLOSE_REFUSED, b"removed");
         }
         self.cancel_transfers_with(id);
+        self.change_mailbox()?;
         self.emit(Event::PeersChanged);
         Ok(())
     }
@@ -282,68 +298,11 @@ impl Node {
             .context("that device is offline")
     }
 
-    /// Tells the other devices which tabs are open here, so that they can open
-    /// them while this device is off.
-    pub fn share_tabs(&self, workspace: Workspace) -> Result<()> {
-        let Some(workspace) = workspace.shortened() else {
-            // Chrome has no pages open, or is closing. The last tabs are worth more.
-            return Ok(());
-        };
-        {
-            let mut open = lock(&self.0.open_tabs);
-            if open.as_ref().is_some_and(|(old, _)| *old == workspace) {
-                return Ok(());
-            }
-            *open = Some((workspace, Instant::now()));
-        }
-        self.announce_tabs()
-    }
-
-    pub fn shares_tabs(&self) -> Result<bool> {
-        self.0.trust.shares_tabs()
-    }
-
-    /// Turning this off also makes the other devices forget the tabs, at once or
-    /// when they next connect.
-    pub fn set_shares_tabs(&self, share: bool) -> Result<()> {
-        self.0.trust.set_shares_tabs(share)?;
-        self.announce_tabs()
-    }
-
-    /// The open tabs of every device that shares them.
-    pub fn saved_tabs(&self) -> Result<Vec<SavedTabs>> {
-        self.0.trust.saved_tabs()
-    }
-
-    fn announce_tabs(&self) -> Result<()> {
-        if let Some(message) = self.tabs_message()? {
-            for session in lock(&self.0.sessions).values() {
-                let _ = session.outbox.try_send(message.clone());
-            }
-        }
-        Ok(())
-    }
-
-    /// Nothing if the tabs aren't known yet, because Chrome hasn't connected.
-    fn tabs_message(&self) -> Result<Option<Message>> {
-        if !self.shares_tabs()? {
-            return Ok(Some(Message::OpenTabs {
-                workspace: None,
-                age: 0,
-            }));
-        }
-        let open = lock(&self.0.open_tabs);
-        Ok(open.as_ref().map(|(workspace, changed)| Message::OpenTabs {
-            workspace: Some(workspace.clone()),
-            age: changed.elapsed().as_secs(),
-        }))
-    }
-
     pub async fn shutdown(&self) {
         for (_, dialer) in lock(&self.0.dialers).drain() {
             dialer.abort();
         }
-        self.stop_transfers().await;
+        tokio::join!(self.stop_transfers(), self.finish_upload());
         self.0.endpoint.close().await;
     }
 
@@ -519,6 +478,8 @@ impl Node {
             // Checked while holding the lock, so that `remove` can't run between
             // the check and the insert and leave a removed device connected.
             ensure!(self.0.trust.get(id)?.is_some(), "no longer paired");
+            let address = self.0.trust.own_mailbox()?.address();
+            let _ = outbox.try_send(Message::Mailbox { address });
             if let Some(message) = self.tabs_message()? {
                 let _ = outbox.try_send(message);
             }
@@ -532,6 +493,8 @@ impl Node {
         }
         self.0.trust.seen(id, &name, &addr, now())?;
         self.emit(Event::PeersChanged);
+        // With the first device there is someone to read the online copy.
+        self.0.upload.notify_one();
 
         let write = async {
             while let Some(message) = queue.recv().await {
@@ -554,13 +517,18 @@ impl Node {
                             workspace,
                         });
                     }
-                    Message::OpenTabs { workspace, age }
-                        if workspace.as_ref().is_none_or(|w| w.check().is_ok()) =>
-                    {
+                    Message::OpenTabs {
+                        workspace,
+                        age,
+                        version,
+                    } if workspace.as_ref().is_none_or(|w| w.check().is_ok()) => {
                         let changed = now().saturating_sub_unsigned(age);
-                        self.0.trust.save_tabs(id, workspace.as_ref(), changed)?;
+                        self.0
+                            .trust
+                            .save_tabs(id, workspace.as_ref(), changed, version)?;
                         self.emit(Event::TabsChanged);
                     }
+                    Message::Mailbox { address } => self.0.trust.save_mailbox(id, &address)?,
                     _ => {}
                 }
             }

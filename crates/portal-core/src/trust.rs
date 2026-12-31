@@ -7,7 +7,10 @@ use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::workspace::Workspace;
+use crate::{
+    mailbox::{Address, Owner},
+    workspace::Workspace,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -46,7 +49,13 @@ impl TrustStore {
                 workspace TEXT NOT NULL,
                 changed   INTEGER NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS private_tabs (yes INTEGER);",
+            CREATE TABLE IF NOT EXISTS private_tabs (yes INTEGER);
+            CREATE TABLE IF NOT EXISTS own_mailbox (secret BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS mailboxes (peer TEXT PRIMARY KEY, address TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS versions (
+                peer    TEXT PRIMARY KEY,
+                version INTEGER NOT NULL
+            );",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -75,7 +84,12 @@ impl TrustStore {
         let mut db = self.db();
         let change = db.transaction()?;
         change.execute("DELETE FROM peers WHERE id = ?1", [id.to_string()])?;
-        change.execute("DELETE FROM tabs WHERE peer = ?1", [id.to_string()])?;
+        for table in ["tabs", "mailboxes", "versions"] {
+            change.execute(
+                &format!("DELETE FROM {table} WHERE peer = ?1"),
+                [id.to_string()],
+            )?;
+        }
         change.commit()?;
         Ok(())
     }
@@ -123,19 +137,87 @@ impl TrustStore {
         id: EndpointId,
         workspace: Option<&Workspace>,
         changed: i64,
+        version: u64,
     ) -> Result<()> {
         let id = id.to_string();
+        let mut db = self.db();
+        let change = db.transaction()?;
         match workspace {
-            Some(w) => self.db().execute(
+            Some(w) => change.execute(
                 "INSERT OR REPLACE INTO tabs (peer, workspace, changed)
                  SELECT id, ?2, ?3 FROM peers WHERE id = ?1",
                 params![id, serde_json::to_string(w)?, changed],
             )?,
-            None => self
-                .db()
-                .execute("DELETE FROM tabs WHERE peer = ?1", [id])?,
+            None => change.execute("DELETE FROM tabs WHERE peer = ?1", [&id])?,
         };
+        change.execute(
+            "INSERT OR REPLACE INTO versions (peer, version)
+             SELECT id, ?2 FROM peers WHERE id = ?1",
+            params![id, i64::try_from(version)?],
+        )?;
+        change.commit()?;
         Ok(())
+    }
+
+    /// The version of a device's tabs that was saved last, or 0.
+    pub fn tabs_version(&self, id: EndpointId) -> Result<u64> {
+        let version: Option<i64> = self
+            .db()
+            .query_row(
+                "SELECT version FROM versions WHERE peer = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(version.unwrap_or(0).try_into()?)
+    }
+
+    /// Remembers where a device keeps its online copy.
+    pub fn save_mailbox(&self, id: EndpointId, address: &Address) -> Result<()> {
+        self.db().execute(
+            "INSERT OR REPLACE INTO mailboxes (peer, address)
+             SELECT id, ?2 FROM peers WHERE id = ?1",
+            params![id.to_string(), serde_json::to_string(address)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn mailboxes(&self) -> Result<Vec<(EndpointId, Address)>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT peer, address FROM mailboxes")?;
+        let rows = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        rows.into_iter()
+            .map(|(peer, address)| {
+                Ok((
+                    peer.parse().context("damaged device ID")?,
+                    serde_json::from_str(&address).context("damaged mailbox address")?,
+                ))
+            })
+            .collect()
+    }
+
+    /// The mailbox that this device writes to.
+    pub fn own_mailbox(&self) -> Result<Owner> {
+        let secret = self
+            .db()
+            .query_row("SELECT secret FROM own_mailbox", [], |row| row.get(0))
+            .optional()?;
+        match secret {
+            Some(secret) => Ok(Owner::from_bytes(&secret)),
+            None => self.replace_own_mailbox(),
+        }
+    }
+
+    pub fn replace_own_mailbox(&self) -> Result<Owner> {
+        let owner = Owner::generate();
+        let mut db = self.db();
+        let change = db.transaction()?;
+        change.execute("DELETE FROM own_mailbox", [])?;
+        change.execute("INSERT INTO own_mailbox VALUES (?1)", [owner.to_bytes()])?;
+        change.commit()?;
+        Ok(owner)
     }
 
     pub fn saved_tabs(&self) -> Result<Vec<SavedTabs>> {
