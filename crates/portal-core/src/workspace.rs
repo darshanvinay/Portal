@@ -47,7 +47,39 @@ pub struct Group {
     pub collapsed: bool,
 }
 
+impl Window {
+    /// The names of the groups that have one.
+    pub fn group_names(&self) -> Vec<String> {
+        let names = self.groups.iter().map(|g| g.title.clone());
+        names.filter(|name| !name.is_empty()).collect()
+    }
+}
+
 impl Workspace {
+    /// Picks out one window, or one tab of it. A single tab opens on its own,
+    /// without its group.
+    pub fn part(mut self, window: usize, tab: Option<usize>) -> Option<Self> {
+        if window >= self.windows.len() {
+            return None;
+        }
+        let mut picked = self.windows.swap_remove(window);
+        if let Some(tab) = tab {
+            let tab = Tab {
+                pinned: false,
+                group: None,
+                ..picked.tabs.get(tab)?.clone()
+            };
+            picked = Window {
+                tabs: vec![tab],
+                groups: vec![],
+            };
+        }
+        Some(Self {
+            windows: vec![picked],
+            loose: tab.is_some(),
+        })
+    }
+
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
         self.windows.iter().flat_map(|w| &w.tabs)
     }
@@ -159,6 +191,20 @@ mod tests {
 
         let long = format!("https://example.com/{}", "a".repeat(MAX_BYTES));
         assert!(with_tab(&long, None).check().is_err());
+    }
+
+    #[test]
+    fn one_window_or_tab_can_be_picked() {
+        let mut two = with_tab("https://a.example", Some(0));
+        two.windows
+            .extend(with_tab("https://b.example", Some(0)).windows);
+        let window = two.clone().part(1, None).unwrap();
+        assert_eq!(window, with_tab("https://b.example", Some(0)));
+        let tab = two.clone().part(0, Some(0)).unwrap();
+        assert!(tab.loose && tab.check().is_ok());
+        assert_eq!(tab.windows[0].tabs[0].group, None);
+        assert_eq!(two.clone().part(2, None), None);
+        assert_eq!(two.part(0, Some(1)), None);
     }
 
     #[test]
