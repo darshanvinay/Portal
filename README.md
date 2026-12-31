@@ -44,7 +44,11 @@ npm run tauri dev
 
 `cargo test -p portal-core` tests pairing and sync between devices simulated on one computer. To run two copies of the app at once, set `PORTAL_PROFILE` to a different name for each.
 
-To run the mailbox on your computer, use `npm install` and `npm run dev` in `apps/mailbox`, and start Portal with `PORTAL_MAILBOX` set to its address.
+The mailbox runs on Cloudflare's free plan:
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darshanvinay/portal/tree/main/apps/mailbox)
+
+Put its address in `MAILBOX` in `apps/desktop/src-tauri/src/state.rs`. To run the mailbox on your computer, use `npm install` and `npm run dev` in `apps/mailbox`, and start Portal with `PORTAL_MAILBOX` set to its address.
 
 | Folder | Contents |
 | --- | --- |
