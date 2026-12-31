@@ -132,8 +132,28 @@ details[open] > summary {
 .saved .clip:hover .text {
   color: var(--accent);
 }
-details h3 {
-  margin-top: 12px;
+h3 small {
+  display: block;
+  font-weight: normal;
+}
+.window {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.window details {
+  flex: 1;
+  min-width: 0;
+}
+.window .text {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .spread {

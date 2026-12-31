@@ -61,11 +61,11 @@ export function App() {
           }
         />
       )}
+      {state.devices.length > 0 && <SavedTabs state={state} />}
       {state.devices.length > 0 && <Files state={state} />}
       {(state.devices.length > 0 || state.workspaces.length > 0) && (
         <Tabs state={state} />
       )}
-      {state.devices.length > 0 && <SavedTabs state={state} />}
       {state.devices.length > 0 && <Clipboard state={state} />}
       <Settings />
     </main>

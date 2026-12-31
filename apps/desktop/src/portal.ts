@@ -25,12 +25,18 @@ export type Workspace = {
   titles: string[];
 };
 
+export type SavedWindow = {
+  /** Names of the tab groups that have one. */
+  groups: string[];
+  tabs: { url: string; title: string }[];
+};
+
 /** The tabs that were last open on another device. */
 export type SavedTabs = {
   device: string;
   /** Unix seconds. */
   changed: number;
-  windows: { url: string; title: string }[][];
+  windows: SavedWindow[];
 };
 
 export type Transfer = {
@@ -93,9 +99,9 @@ export const portal = {
   dismissWorkspace: (id: number) => invoke<void>("dismiss_workspace", { id }),
   setSharesTabs: (share: boolean) =>
     invoke<void>("set_shares_tabs", { share }),
-  /** Opens the tab with this address, or all of them. */
-  openSavedTabs: (device: string, url: string | null) =>
-    invoke<void>("open_saved_tabs", { device, url }),
+  /** Opens everything, or only one window, or only one tab of that window. */
+  openSavedTabs: (device: string, window?: number, tab?: number) =>
+    invoke<void>("open_saved_tabs", { device, window, tab }),
   chooseFiles: () => invoke<void>("choose_files"),
   /** Sends the chosen files, or forgets them if there is no device. */
   sendChosen: (device: string | null) =>

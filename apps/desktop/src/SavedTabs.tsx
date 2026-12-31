@@ -1,15 +1,20 @@
 import { useState } from "react";
 import { ago, count } from "./format";
-import { portal, type SavedTabs as Saved, type Snapshot } from "./portal";
+import {
+  portal,
+  type SavedTabs as Saved,
+  type SavedWindow,
+  type Snapshot,
+} from "./portal";
 
 /** Tabs that are open on the other devices, or were when they went offline. */
 export function SavedTabs({ state }: { state: Snapshot }) {
   return (
     <section>
-      <h2>Tabs on your other devices</h2>
+      <h2>Open windows on your other devices</h2>
       {state.savedTabs.length === 0 && (
         <p className="quiet">
-          Tabs appear here once Chrome on the other device has Portal's
+          Windows appear here once Chrome on the other device has Portal's
           extension. You can open them even while that device is off.
         </p>
       )}
@@ -34,47 +39,68 @@ export function SavedTabs({ state }: { state: Snapshot }) {
 
 function DeviceTabs({ saved, name }: { saved: Saved; name: string }) {
   const [error, setError] = useState<string | null>(null);
-  const open = (url: string | null) => {
+  const open = (window?: number, tab?: number) => {
     setError(null);
     portal
-      .openSavedTabs(saved.device, url)
+      .openSavedTabs(saved.device, window, tab)
       .catch((e) => setError(String(e)));
   };
-  const total = saved.windows.reduce((n, tabs) => n + tabs.length, 0);
   return (
-    <details>
-      <summary>
-        <span className="grow">
+    <div className="workspace">
+      <div className="row spread">
+        <h3>
           {name}
-          <small className="quiet">
-            {count(total, "tab")}, changed {ago(saved.changed)}
-          </small>
-        </span>
-      </summary>
-      <button onClick={() => open(null)}>
-        {total === 1 ? "Open it" : `Open all ${total}`}
-      </button>
-      {error && <p className="error">{error}</p>}
-      <div className="saved">
-        {saved.windows.map((tabs, i) => (
-          <div key={i}>
-            {saved.windows.length > 1 && <h3>Window {i + 1}</h3>}
-            <ul>
-              {tabs.map((tab, j) => (
-                <li key={j}>
-                  <button
-                    className="clip"
-                    title={tab.url}
-                    onClick={() => open(tab.url)}
-                  >
-                    <span className="text">{tab.title || tab.url}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+          <small className="quiet">Tabs changed {ago(saved.changed)}</small>
+        </h3>
+        {saved.windows.length > 1 && (
+          <button onClick={() => open()}>
+            Open all {saved.windows.length} windows
+          </button>
+        )}
       </div>
-    </details>
+      {error && <p className="error">{error}</p>}
+      <ul>
+        {saved.windows.map((window, i) => (
+          <li key={i}>
+            <WindowTabs window={window} open={(tab) => open(i, tab)} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function WindowTabs(props: {
+  window: SavedWindow;
+  /** Opens one tab, or the whole window. */
+  open: (tab?: number) => void;
+}) {
+  const { tabs, groups } = props.window;
+  const names = groups.length > 0 ? groups : tabs.map((t) => t.title || t.url);
+  return (
+    <div className="window">
+      <details>
+        <summary>
+          <span className="text">{names.join(", ")}</span>
+          <small className="quiet">{count(tabs.length, "tab")}</small>
+        </summary>
+        <ul className="saved">
+          {tabs.map((tab, i) => (
+            <li key={i}>
+              <button
+                className="clip"
+                title={tab.url}
+                onClick={() => props.open(i)}
+              >
+                <span className="text">{tab.title || tab.url}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <button className="primary" onClick={() => props.open()}>
+        Open window
+      </button>
+    </div>
   );
 }
