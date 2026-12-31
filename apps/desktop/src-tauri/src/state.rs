@@ -23,7 +23,7 @@ use crate::chrome::{self, Link, ToChrome};
 
 /// The server in `apps/mailbox`, which holds encrypted copies of open tabs.
 /// `PORTAL_MAILBOX` replaces it, for testing.
-const MAILBOX: Option<&str> = None;
+const MAILBOX: &str = "https://portal.darshanvinay08-2fc.workers.dev";
 
 const MAX_CLIPS: usize = 25;
 const MAX_WORKSPACES: usize = 10;
@@ -393,7 +393,7 @@ async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
         network: Network::Internet,
         mailbox_url: std::env::var("PORTAL_MAILBOX")
             .ok()
-            .or(MAILBOX.map(Into::into)),
+            .or(Some(MAILBOX.into())),
     })
     .await?;
     {
