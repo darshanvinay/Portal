@@ -3,7 +3,6 @@
 use portal_core::{
     clipboard,
     node::{Node, TransferState},
-    workspace,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -44,7 +43,14 @@ pub struct Snapshot {
 struct SavedTabs {
     device: String,
     changed: i64,
-    windows: Vec<Vec<Tab>>,
+    windows: Vec<SavedWindow>,
+}
+
+#[derive(Serialize)]
+struct SavedWindow {
+    /// Names of the tab groups that have one.
+    groups: Vec<String>,
+    tabs: Vec<Tab>,
 }
 
 #[derive(Serialize)]
@@ -120,13 +126,14 @@ pub fn snapshot(portal: State<'_, Portal>) -> Reply<Snapshot> {
                 device: s.peer.to_string(),
                 changed: s.changed,
                 windows: (s.workspace.windows.into_iter())
-                    .map(|w| {
-                        let tabs = w.tabs.into_iter();
-                        tabs.map(|t| Tab {
-                            url: t.url,
-                            title: t.title,
-                        })
-                        .collect()
+                    .map(|w| SavedWindow {
+                        groups: w.group_names(),
+                        tabs: (w.tabs.into_iter())
+                            .map(|t| Tab {
+                                url: t.url,
+                                title: t.title,
+                            })
+                            .collect(),
                     })
                     .collect(),
             })
@@ -171,9 +178,7 @@ pub fn snapshot(portal: State<'_, Portal>) -> Reply<Snapshot> {
                 tabs: w.workspace.tabs().count(),
                 windows: w.workspace.windows.len(),
                 groups: (w.workspace.windows.iter())
-                    .flat_map(|w| &w.groups)
-                    .map(|g| g.title.clone())
-                    .filter(|title| !title.is_empty())
+                    .flat_map(|w| w.group_names())
                     .collect(),
                 titles: (w.workspace.tabs())
                     .map(|t| if t.title.is_empty() { &t.url } else { &t.title })
@@ -276,44 +281,17 @@ pub fn set_shares_tabs(app: AppHandle, portal: State<'_, Portal>, share: bool) -
     Ok(())
 }
 
-/// Opens tabs that were open on another device: all of them, or the one with
-/// this address.
+/// Opens tabs that were open on another device: one tab, one window or all.
 #[tauri::command]
 pub fn open_saved_tabs(
     app: AppHandle,
     portal: State<'_, Portal>,
     device: String,
-    url: Option<String>,
+    window: Option<usize>,
+    tab: Option<usize>,
 ) -> Reply<()> {
-    let node = node(&portal)?;
-    let saved = node.saved_tabs().map_err(show)?;
-    let peers = node.peers().map_err(show)?;
-    let gone = "those tabs are no longer there";
-    let mut saved = (saved.into_iter())
-        .find(|s| s.peer.to_string() == device)
-        .ok_or(gone)?;
-    if let Some(url) = url {
-        let tab = (saved.workspace.tabs())
-            .find(|t| t.url == url)
-            .ok_or(gone)?;
-        let tab = workspace::Tab {
-            pinned: false,
-            group: None,
-            ..tab.clone()
-        };
-        saved.workspace = workspace::Workspace {
-            windows: vec![workspace::Window {
-                tabs: vec![tab],
-                groups: vec![],
-            }],
-            loose: true,
-        };
-    }
-    let from = (peers.into_iter())
-        .find(|p| p.peer.id == saved.peer)
-        .map(|p| p.peer.name)
-        .ok_or(gone)?;
-    let id = portal.lock().receive(from, saved.workspace);
+    let (from, tabs) = state::saved_tabs(&node(&portal)?, &device, window, tab).map_err(show)?;
+    let id = portal.lock().receive(from, tabs);
     open_workspace(app, portal, id)
 }
 

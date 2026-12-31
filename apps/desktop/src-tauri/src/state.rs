@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use portal_core::{
     clipboard::{self, EchoFilter},
     identity,
@@ -244,6 +244,15 @@ impl Inner {
         }
     }
 
+    /// Opens tabs in the browser that asked for them.
+    pub fn open_in(&mut self, link: &Link, from: String, workspace: Workspace) -> Result<()> {
+        let id = self.receive(from, workspace.clone());
+        let sent = link.send(ToChrome::Open { id, workspace }).is_ok();
+        ensure!(sent, "Chrome was closed");
+        self.workspaces[0].status = Status::Opening;
+        Ok(())
+    }
+
     pub fn workspace_opened(&mut self, id: u64, error: Option<String>) {
         match error {
             None => self.workspaces.retain(|w| w.id != id),
@@ -290,7 +299,30 @@ pub fn choose(app: &AppHandle, paths: Vec<PathBuf>) {
     changed(app);
 }
 
-/// Tells Chrome which devices can receive tabs.
+/// Tabs that were open on another device, and that device's name. Without a
+/// `window` it is all of them, and with a `tab` it is one tab of that window.
+pub fn saved_tabs(
+    node: &Node,
+    device: &str,
+    window: Option<usize>,
+    tab: Option<usize>,
+) -> Result<(String, Workspace)> {
+    let id = device.parse().context("unknown device")?;
+    let gone = "those tabs are no longer there";
+    let saved = (node.saved_tabs()?.into_iter())
+        .find(|s| s.peer == id)
+        .context(gone)?;
+    let peer = (node.peers()?.into_iter())
+        .find(|p| p.peer.id == id)
+        .context(gone)?;
+    let tabs = match window {
+        Some(window) => saved.workspace.part(window, tab).context(gone)?,
+        None => saved.workspace,
+    };
+    Ok((peer.peer.name, tabs))
+}
+
+/// Tells Chrome about the other devices and their open tabs.
 fn tell_chrome(app: &AppHandle) {
     let devices = chrome::devices(app);
     for browser in &app.state::<Portal>().lock().chrome {
@@ -379,7 +411,7 @@ async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
                 app.state::<Portal>().lock().receive(from, workspace);
                 crate::show_window(app);
             }
-            Event::TabsChanged => {}
+            Event::TabsChanged => tell_chrome(app),
             Event::Transfer(transfer) => {
                 let arrived = !transfer.sending && matches!(transfer.state, TransferState::Done(_));
                 app.state::<Portal>().lock().update_transfer(transfer);

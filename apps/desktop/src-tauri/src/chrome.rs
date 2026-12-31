@@ -26,7 +26,7 @@ use tokio::{
     sync::mpsc,
 };
 
-use crate::state::{Portal, changed};
+use crate::state::{self, Portal, changed};
 
 const HOST: &str = "app.portal.bridge";
 /// Set by `key` in the extension's manifest.
@@ -49,6 +49,12 @@ enum FromChrome {
         request: u64,
         device: String,
         workspace: Workspace,
+    },
+    /// The user picked a window that is open on another device.
+    Fetch {
+        request: u64,
+        device: String,
+        window: usize,
     },
     Opened {
         id: u64,
@@ -81,6 +87,16 @@ pub struct Device {
     id: String,
     name: String,
     online: bool,
+    /// What is open on it, or was when it went offline.
+    windows: Vec<OpenWindow>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct OpenWindow {
+    tabs: usize,
+    groups: Vec<String>,
+    /// Of the first few tabs.
+    titles: Vec<String>,
 }
 
 /// The app's end of one connection to Chrome.
@@ -207,6 +223,17 @@ async fn talk(app: AppHandle, stream: AsyncStream) {
                         .map(|e| format!("{e:#}"));
                     let _ = link.send(ToChrome::Sent { request, error });
                 }
+                FromChrome::Fetch {
+                    request,
+                    device,
+                    window,
+                } => {
+                    let error = fetch(&app, &link, &device, window)
+                        .err()
+                        .map(|e| format!("{e:#}"));
+                    let _ = link.send(ToChrome::Sent { request, error });
+                    changed(&app);
+                }
                 FromChrome::Opened { id, error } => {
                     app.state::<Portal>().lock().workspace_opened(id, error);
                     changed(&app);
@@ -231,14 +258,42 @@ fn send(app: &AppHandle, device: &str, workspace: Workspace) -> Result<()> {
         .send_workspace(id, workspace)
 }
 
+fn fetch(app: &AppHandle, link: &Link, device: &str, window: usize) -> Result<()> {
+    let portal = app.state::<Portal>();
+    let mut inner = portal.lock();
+    let node = inner.node.as_ref().context("Portal is still starting")?;
+    let (from, tabs) = state::saved_tabs(node, device, Some(window), None)?;
+    inner.open_in(link, from, tabs)
+}
+
 /// The device list, for the extension's popup.
 pub fn devices(app: &AppHandle) -> ToChrome {
     let node = app.state::<Portal>().lock().node.clone();
-    let peers = node.and_then(|n| n.peers().ok()).unwrap_or_default();
+    let peers = (node.as_ref())
+        .and_then(|n| n.peers().ok())
+        .unwrap_or_default();
+    let saved = (node.as_ref())
+        .and_then(|n| n.saved_tabs().ok())
+        .unwrap_or_default();
+    let windows = |id| {
+        let device = saved.iter().find(|s| s.peer == id);
+        let windows = device.into_iter().flat_map(|s| &s.workspace.windows);
+        windows
+            .map(|w| OpenWindow {
+                tabs: w.tabs.len(),
+                groups: w.group_names(),
+                titles: (w.tabs.iter().take(3))
+                    .map(|t| if t.title.is_empty() { &t.url } else { &t.title })
+                    .cloned()
+                    .collect(),
+            })
+            .collect()
+    };
     ToChrome::Devices {
         devices: peers
             .into_iter()
             .map(|p| Device {
+                windows: windows(p.peer.id),
                 id: p.peer.id.to_string(),
                 name: p.peer.name,
                 online: p.online,
