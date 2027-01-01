@@ -10,7 +10,12 @@ export function Tabs({ state }: { state: Snapshot }) {
         <Received key={w.id} workspace={w} />
       ))}
       {state.chromeOutdated && (
-        <p>Restart Chrome to finish updating Portal's extension.</p>
+        <p>
+          Portal's extension in Chrome is out of date. If this stays here, type{" "}
+          <b>chrome://extensions</b> in Chrome's address bar, press Enter, and
+          click the round arrow on Portal. If that doesn't help, click Remove
+          there, then add it again here.
+        </p>
       )}
       {state.chromeConnected ? (
         state.workspaces.length === 0 && (
