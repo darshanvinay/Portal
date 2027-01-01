@@ -2,10 +2,14 @@
 // The shape of a workspace is defined in crates/portal-core/src/workspace.rs.
 
 const HOST = "app.portal.bridge";
+// Also in the manifest. Chrome can run an old worker with a new manifest when the
+// files changed while it was closed, so the worker has to know its own version.
+const VERSION = "0.4.1";
 const BATCH = 6; // Tabs loading at once
 const LOAD_TIMEOUT = 8000;
 const KEEP_LOADED = 10; // In larger windows, unload tabs until they're needed
 const REPORT_DELAY = 2000; // Lets a burst of changes settle first
+const RELOAD_AGAIN = 60 * 60 * 1000;
 
 let port = null;
 let devices = [];
@@ -20,7 +24,7 @@ function connect() {
   const p = chrome.runtime.connectNative(HOST);
   port = p;
   p.onMessage.addListener(receive);
-  p.postMessage({ type: "hello", version: chrome.runtime.getManifest().version });
+  p.postMessage({ type: "hello", version: chrome.runtime.getManifest().version, worker: VERSION });
   reportSoon();
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // Expected whenever Portal isn't running
@@ -52,11 +56,11 @@ function receive(message) {
 
 /** Loads the files that a newer app has put in place of this extension's. */
 async function updateTo(version) {
-  if (version === chrome.runtime.getManifest().version) return;
-  // Reload once per version, in case the files are not the app's own.
-  const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
-  if (reloadedFor === version) return;
-  await chrome.storage.local.set({ reloadedFor: version });
+  if (version === VERSION) return;
+  // Not over and over, in case the files are not the app's own.
+  const { reloadedAt = 0 } = await chrome.storage.local.get("reloadedAt");
+  if (Math.abs(Date.now() - reloadedAt) < RELOAD_AGAIN) return;
+  await chrome.storage.local.set({ reloadedAt: Date.now() });
   chrome.runtime.reload();
 }
 

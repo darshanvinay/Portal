@@ -39,7 +39,9 @@ const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 enum FromChrome {
     /// Always the first message. Extensions older than 0.2 don't send it.
     Hello {
-        version: String,
+        /// The version of the code that is running. Extensions older than 0.4.1
+        /// leave it out, and can't tell that Chrome kept their old code.
+        worker: Option<String>,
     },
     /// Everything that is open in this browser.
     Tabs {
@@ -67,9 +69,9 @@ enum FromChrome {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToChrome {
-    /// The app's version. An extension with another one reloads itself.
+    /// The app's version, for an extension with another one. It reloads itself.
     Version {
-        version: &'static str,
+        version: String,
     },
     Devices {
         devices: Vec<Device>,
@@ -182,7 +184,6 @@ async fn talk(app: AppHandle, stream: AsyncStream) {
     let (link, mut queue) = mpsc::unbounded_channel();
     let _ = link.send(devices(&app));
     let version = env!("CARGO_PKG_VERSION");
-    let _ = link.send(ToChrome::Version { version });
     app.state::<Portal>().lock().add_chrome(link.clone());
     changed(&app);
 
@@ -206,10 +207,20 @@ async fn talk(app: AppHandle, stream: AsyncStream) {
             let mut body = vec![0; len];
             from_chrome.read_exact(&mut body).await?;
             match serde_json::from_slice(&body)? {
-                FromChrome::Hello { version: theirs } => {
+                FromChrome::Hello { worker } => {
+                    let current = worker.as_deref() == Some(version);
+                    if !current {
+                        let version = match worker {
+                            Some(_) => version.into(),
+                            // Older extensions reload once for every version that
+                            // isn't in their manifest, which can be new already.
+                            None => format!("{version}+{}", std::process::id()),
+                        };
+                        let _ = link.send(ToChrome::Version { version });
+                    }
                     app.state::<Portal>()
                         .lock()
-                        .chrome_says_hello(&link, theirs == version);
+                        .chrome_says_hello(&link, current);
                     changed(&app);
                 }
                 FromChrome::Tabs { workspace } => {
@@ -405,4 +416,17 @@ pub fn launch() -> Result<()> {
     }
     command.spawn().context("could not open Chrome")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Otherwise the extension would look outdated forever.
+    #[test]
+    fn the_extension_has_the_apps_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let worker = include_str!("../../../chrome-extension/worker.js");
+        assert!(worker.contains(&format!("const VERSION = \"{version}\";")));
+        let manifest = include_str!("../../../chrome-extension/manifest.json");
+        assert!(manifest.contains(&format!("\"version\": \"{version}\"")));
+    }
 }
