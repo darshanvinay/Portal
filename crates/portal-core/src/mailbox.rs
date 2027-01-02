@@ -146,6 +146,16 @@ pub struct Server {
     url: Url,
 }
 
+pub(crate) fn client() -> Result<Client> {
+    static TLS: Once = Once::new();
+    // Fails if there is a default already, which is just as good.
+    TLS.call_once(|| _ = (*iroh::tls::default_provider()).clone().install_default());
+    Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .context("could not prepare secure connections")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Written {
     Yes,
@@ -155,14 +165,8 @@ pub enum Written {
 
 impl Server {
     pub fn new(url: &str) -> Result<Self> {
-        static TLS: Once = Once::new();
-        // Fails if there is a default already, which is just as good.
-        TLS.call_once(|| _ = (*iroh::tls::default_provider()).clone().install_default());
         Ok(Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(20))
-                .build()
-                .context("could not prepare secure connections")?,
+            client: client()?,
             url: Url::parse(url)?.join("/v1/")?,
         })
     }

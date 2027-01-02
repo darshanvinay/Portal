@@ -13,10 +13,12 @@ use portal_core::{
     clipboard::{self, EchoFilter},
     identity,
     node::{Config, Event, Network, Node, Transfer, TransferState},
+    updates,
     workspace::Workspace,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tokio::sync::oneshot;
 
 use crate::chrome::{self, Link, ToChrome};
@@ -43,6 +45,8 @@ pub struct Inner {
     pub error: Option<String>,
     pub clipboard_error: Option<String>,
     pub pair_request: Option<PairRequest>,
+    /// A newer version of Portal that is ready to download.
+    pub update: Option<String>,
     paused: bool,
     /// What was on the clipboard when sync resumed, and when that was.
     resumed_with: Option<(String, Instant)>,
@@ -88,6 +92,8 @@ pub enum Status {
 
 pub struct PairRequest {
     pub name: String,
+    /// To compare with the one on the other device.
+    pub code: Option<String>,
     pub reply: oneshot::Sender<bool>,
 }
 
@@ -410,33 +416,79 @@ async fn run(app: &AppHandle, profile: Option<String>) -> Result<()> {
         app.state::<Portal>().lock().clipboard_error = Some(format!("{e:#}"));
     }
     changed(app);
+    tauri::async_runtime::spawn(look_for_updates(app.clone()));
 
     while let Some(event) = events.recv().await {
         match event {
             Event::PeersChanged => tell_chrome(app),
-            Event::PairRequest { name, reply, .. } => {
+            Event::NearbyChanged => {}
+            Event::PairRequest { name, code, reply } => {
                 // Clear the request if the other device gives up first.
-                app.state::<Portal>().lock().pair_request = Some(PairRequest { name, reply });
+                app.state::<Portal>().lock().pair_request = Some(PairRequest { name, code, reply });
                 crate::show_window(app);
                 tauri::async_runtime::spawn(clear_abandoned_request(app.clone()));
             }
             Event::Clipboard { from, text } => arrived(app, from, text).await,
             Event::Workspace { from, workspace } => {
-                app.state::<Portal>().lock().receive(from, workspace);
-                crate::show_window(app);
+                let text = match workspace.tabs().count() {
+                    1 => "1 tab is ready to open in Portal.".into(),
+                    n => format!("{n} tabs are ready to open in Portal."),
+                };
+                app.state::<Portal>()
+                    .lock()
+                    .receive(from.clone(), workspace);
+                notify(app, &format!("From {from}"), &text);
             }
             Event::TabsChanged => tell_chrome(app),
             Event::Transfer(transfer) => {
                 let arrived = !transfer.sending && matches!(transfer.state, TransferState::Done(_));
+                let (from, name, more) = (
+                    transfer.peer.clone(),
+                    transfer.name.clone(),
+                    transfer.items.saturating_sub(1),
+                );
                 app.state::<Portal>().lock().update_transfer(transfer);
                 if arrived {
-                    crate::show_window(app);
+                    let more = match more {
+                        0 => String::new(),
+                        n => format!(" and {n} more"),
+                    };
+                    let text = format!("{name}{more} is in your Downloads folder.");
+                    notify(app, &format!("From {from}"), &text);
                 }
             }
         }
         changed(app);
     }
     Ok(())
+}
+
+/// Tells the user that something arrived, without taking them away from what
+/// they are doing.
+fn notify(app: &AppHandle, title: &str, text: &str) {
+    let in_use = (app.get_webview_window("main"))
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
+    if in_use {
+        return;
+    }
+    let shown = app.notification().builder().title(title).body(text).show();
+    if let Err(e) = shown {
+        tracing::warn!("could not show a notification: {e}");
+        crate::show_window(app);
+    }
+}
+
+async fn look_for_updates(app: AppHandle) {
+    loop {
+        match updates::newer_than(env!("CARGO_PKG_VERSION")).await {
+            Ok(update) => {
+                app.state::<Portal>().lock().update = update;
+                changed(&app);
+            }
+            Err(e) => tracing::info!("could not look for a new version: {e:#}"),
+        }
+        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+    }
 }
 
 async fn clear_abandoned_request(app: AppHandle) {

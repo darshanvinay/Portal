@@ -4,7 +4,7 @@
 const HOST = "app.portal.bridge";
 // Also in the manifest. Chrome can run an old worker with a new manifest when the
 // files changed while it was closed, so the worker has to know its own version.
-const VERSION = "0.4.1";
+const VERSION = "0.5.0";
 const BATCH = 6; // Tabs loading at once
 const LOAD_TIMEOUT = 8000;
 const KEEP_LOADED = 10; // In larger windows, unload tabs until they're needed

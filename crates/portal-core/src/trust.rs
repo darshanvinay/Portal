@@ -57,6 +57,17 @@ impl TrustStore {
                 version INTEGER NOT NULL
             );",
         )?;
+        // Before version 0.5 the online copy was always on. Devices that were
+        // paired then keep it, and new ones are asked first.
+        db.execute_batch(
+            "BEGIN;
+            CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+            INSERT INTO settings SELECT 'store_online', 1
+                WHERE EXISTS (SELECT 1 FROM peers)
+                AND NOT EXISTS (SELECT 1 FROM settings WHERE name = 'asks_online');
+            INSERT OR IGNORE INTO settings VALUES ('asks_online', 1);
+            COMMIT;",
+        )?;
         Ok(Self(Mutex::new(db)))
     }
 
@@ -253,6 +264,26 @@ impl TrustStore {
         } else {
             "INSERT INTO private_tabs VALUES (1)"
         })?;
+        Ok(())
+    }
+
+    /// Nothing if the user hasn't decided yet.
+    pub fn stores_online(&self) -> Result<Option<bool>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT value FROM settings WHERE name = 'store_online'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_stores_online(&self, store: bool) -> Result<()> {
+        self.db().execute(
+            "INSERT OR REPLACE INTO settings VALUES ('store_online', ?1)",
+            [store],
+        )?;
         Ok(())
     }
 

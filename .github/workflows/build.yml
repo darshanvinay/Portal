@@ -2,6 +2,11 @@ name: Build
 on:
   push:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Publish this version for everyone to download
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,6 +16,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  interface:
+    name: Interface
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
   build:
     strategy:
       fail-fast: false
@@ -48,7 +70,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
         working-directory: apps/desktop
-      - run: cargo test -p portal-core -- --include-ignored
+      # GitHub's computers have no local network to find other devices on.
+      - run: cargo test -p portal-core -- --include-ignored --skip nearby_devices_find_each_other
       - run: npx tauri build ${{ matrix.target }} --no-bundle
         working-directory: apps/desktop
       # Building the Mac disk image sometimes fails with "Resource busy", because
@@ -71,3 +94,27 @@ jobs:
           name: Portal for ${{ matrix.name }}
           path: ${{ matrix.output }}
           if-no-files-found: error
+
+  # Runs only when started by hand with "Publish this version" ticked.
+  release:
+    name: Release
+    needs: [interface, build]
+    if: inputs.release && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+      # The names stay the same in every version, so that the website can link to
+      # the latest ones.
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          mv installers/*Mac/*.dmg Portal-Mac.dmg
+          mv installers/*Windows/*.exe Portal-Windows.exe
+          gh release create "v$version" Portal-Mac.dmg Portal-Windows.exe \
+            --target "$GITHUB_SHA" --title "Portal $version" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

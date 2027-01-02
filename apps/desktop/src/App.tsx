@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
+import { Chrome, Received } from "./Chrome";
 import { Clipboard } from "./Clipboard";
 import { Devices } from "./Devices";
 import { Files } from "./Files";
+import { Guide, useGuide } from "./Guide";
 import { PairDevice } from "./PairDevice";
+import { PairRequest } from "./PairRequest";
 import { SavedTabs } from "./SavedTabs";
 import { Settings } from "./Settings";
-import { Tabs } from "./Tabs";
 import { portal, type Snapshot } from "./portal";
 
 export function App() {
   const [state, setState] = useState<Snapshot | null>(null);
   const [pairing, setPairing] = useState(false);
+  const guide = useGuide(state);
 
   useEffect(() => {
     const refresh = () => portal.snapshot().then(setState);
@@ -37,7 +40,7 @@ export function App() {
   }
   if (!state.ready) return <main className="quiet">Starting…</main>;
 
-  const showPairing = pairing || state.devices.length === 0;
+  const hasDevices = state.devices.length > 0;
   return (
     <main>
       <header>
@@ -45,50 +48,44 @@ export function App() {
         <span className="quiet">This device: {state.name}</span>
       </header>
 
-      {state.pairRequest && <PairRequest name={state.pairRequest} />}
+      <PairRequest state={state} />
+      {state.update && <Update version={state.update} />}
+      {state.workspaces.map((w) => (
+        <Received key={w.id} workspace={w} />
+      ))}
+      {guide.show && <Guide state={state} guide={guide} />}
+      {pairing && hasDevices && (
+        <section>
+          <h2>Add a device</h2>
+          <PairDevice state={state} onClose={() => setPairing(false)} />
+        </section>
+      )}
 
-      {state.devices.length > 0 && (
-        <Devices
-          devices={state.devices}
-          onAdd={showPairing ? undefined : () => setPairing(true)}
-        />
+      {hasDevices && (
+        <>
+          {/* The guide shows the same while it is on this step. */}
+          {!(guide.show && guide.step === "chrome") && <Chrome state={state} />}
+          <SavedTabs state={state} onOpen={guide.opened} />
+          <Files state={state} />
+          <Clipboard state={state} />
+          <Devices
+            devices={state.devices}
+            onAdd={pairing ? undefined : () => setPairing(true)}
+          />
+        </>
       )}
-      {showPairing && (
-        <PairDevice
-          deviceCount={state.devices.length}
-          onClose={
-            state.devices.length > 0 ? () => setPairing(false) : undefined
-          }
-        />
-      )}
-      {state.devices.length > 0 && <SavedTabs state={state} />}
-      {state.devices.length > 0 && <Files state={state} />}
-      {(state.devices.length > 0 || state.workspaces.length > 0) && (
-        <Tabs state={state} />
-      )}
-      {state.devices.length > 0 && <Clipboard state={state} />}
-      <Settings />
+      <Settings state={state} />
     </main>
   );
 }
 
-function PairRequest({ name }: { name: string }) {
+function Update({ version }: { version: string }) {
   return (
-    <section className="request" role="alertdialog" aria-label="Pairing request">
-      <h2>Pair with “{name}”?</h2>
-      <p>
-        It will receive the text you copy. Allow it only if you just used your
-        pairing link on that device.
-      </p>
-      <div className="row">
-        <button
-          className="primary"
-          onClick={() => portal.answerPairRequest(true)}
-        >
-          Allow
-        </button>
-        <button onClick={() => portal.answerPairRequest(false)}>Decline</button>
-      </div>
+    <section className="row spread">
+      <p>Portal {version} is out.</p>
+      <button className="primary" onClick={() => portal.openDownloads()}>
+        Download
+      </button>
     </section>
   );
 }

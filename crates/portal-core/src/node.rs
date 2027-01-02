@@ -3,6 +3,7 @@
 //! Two paired devices share one connection. The device with the smaller ID
 //! always starts it, so both never call each other at once.
 
+mod nearby;
 mod tabs;
 mod transfer;
 
@@ -23,22 +24,25 @@ use iroh::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
+    runtime::Handle,
     sync::{Notify, mpsc, oneshot},
     task::AbortHandle,
     time::{sleep, timeout},
 };
 
 use crate::{
-    mailbox::Server,
+    code,
+    mailbox::{Owner, Server},
     protocol::{
-        FILE_ALPN, MAX_TEXT, Message, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN, clean_name,
-        read_frame, write_frame,
+        FILE_ALPN, MAX_TEXT, Message, NEAR_ALPN, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN,
+        clean_name, read_frame, write_frame,
     },
-    ticket::PairingTicket,
+    ticket::{self, PairingTicket},
     trust::{Peer, SavedTabs, TrustStore},
     workspace::Workspace,
 };
 
+pub use nearby::Nearby;
 pub use transfer::{Transfer, TransferState};
 
 /// How long a pairing link works.
@@ -74,14 +78,18 @@ pub struct Config {
 }
 
 pub enum Event {
-    /// A device used the current pairing link. Reply `true` to trust it.
+    /// A device wants to pair. Reply `true` to trust it.
     PairRequest {
-        id: EndpointId,
         name: String,
+        /// For the user to compare with the one on the other device. Nothing if
+        /// the device used this one's pairing link.
+        code: Option<String>,
         reply: oneshot::Sender<bool>,
     },
     /// A device was added or removed, or went online or offline.
     PeersChanged,
+    /// The list of nearby devices changed.
+    NearbyChanged,
     Clipboard {
         from: String,
         text: String,
@@ -106,11 +114,14 @@ pub struct PeerStatus {
 pub struct Node(Arc<Inner>);
 
 struct Inner {
+    /// Lets the window call in from any thread, also ones that Tokio doesn't run.
+    runtime: Handle,
     endpoint: Endpoint,
     name: String,
     trust: TrustStore,
     events: mpsc::UnboundedSender<Event>,
     offer: Mutex<Option<Offer>>,
+    lookout: Mutex<Option<nearby::Lookout>>,
     sessions: Mutex<HashMap<EndpointId, Session>>,
     dialers: Mutex<HashMap<EndpointId, AbortHandle>>,
     open_tabs: Mutex<tabs::OpenTabs>,
@@ -130,6 +141,8 @@ struct Inner {
 struct Offer {
     secret: [u8; 16],
     expires: Instant,
+    /// Dropping it empties the mailbox that holds the link, if there is one.
+    _posted: Option<oneshot::Sender<()>>,
 }
 
 /// A live connection to a paired device.
@@ -145,11 +158,13 @@ impl Node {
 
         let (events, receiver) = mpsc::unbounded_channel();
         let node = Self(Arc::new(Inner {
+            runtime: Handle::current(),
             endpoint,
             name: clean_name(&config.name),
             trust,
             events,
             offer: Mutex::default(),
+            lookout: Mutex::default(),
             sessions: Mutex::default(),
             dialers: Mutex::default(),
             open_tabs: Mutex::default(),
@@ -205,6 +220,7 @@ impl Node {
         *lock(&self.0.offer) = Some(Offer {
             secret,
             expires: Instant::now() + LINK_LIFETIME,
+            _posted: None,
         });
         Ok(PairingTicket {
             addr: self.0.endpoint.addr(),
@@ -213,13 +229,55 @@ impl Node {
         .to_link())
     }
 
+    /// Creates a short code that leads to a new pairing link. Any earlier link or
+    /// code stops working.
+    pub async fn create_code(&self) -> Result<String> {
+        let server = self.0.mailbox.clone().context("codes are turned off")?;
+        let code = code::generate()?;
+        let (owner, link) = tokio::join!(mailbox_of(code.clone()), self.create_link());
+        let (owner, link) = (owner?, link?);
+
+        let (posted, done) = oneshot::channel::<()>();
+        if let Some(offer) = lock(&self.0.offer).as_mut() {
+            offer._posted = Some(posted);
+        }
+        let time = now().unsigned_abs();
+        if let Err(e) = server.write(&owner, time, &Some(link)).await {
+            self.cancel_link();
+            return Err(e.context("could not create a code. Check your internet connection"));
+        }
+        tokio::spawn(async move {
+            // Ends early if the link is used, cancelled or replaced.
+            let _ = timeout(LINK_LIFETIME, done).await;
+            if let Err(e) = server.write(&owner, time + 1, &None::<String>).await {
+                tracing::debug!("could not clear a used code: {e:#}");
+            }
+        });
+        Ok(code)
+    }
+
+    /// Pairs with the device that shows `text`, which is a code or a link.
+    /// Returns that device's name once its user has approved.
+    pub async fn pair(&self, text: &str) -> Result<String> {
+        if text.trim_start().starts_with(ticket::PREFIX) {
+            return self.pair_by_link(text).await;
+        }
+        let server = self.0.mailbox.as_ref().context("codes are turned off")?;
+        let owner = mailbox_of(text.into()).await?;
+        let link = server
+            .read::<Option<String>>(&owner.address(), 0)
+            .await
+            .context("could not look up the code. Check your internet connection")?
+            .and_then(|(_, link)| link)
+            .context("that code is wrong, or it has expired or was already used")?;
+        self.pair_by_link(&link).await
+    }
+
     pub fn cancel_link(&self) {
         *lock(&self.0.offer) = None;
     }
 
-    /// Pairs with the device that made `link`. Returns that device's name once
-    /// its user has approved.
-    pub async fn pair(&self, link: &str) -> Result<String> {
+    async fn pair_by_link(&self, link: &str) -> Result<String> {
         let ticket = PairingTicket::from_link(link)?;
         let id = ticket.addr.id;
         ensure!(id != self.id(), "this link was made on this device");
@@ -299,6 +357,7 @@ impl Node {
     }
 
     pub async fn shutdown(&self) {
+        self.stop_nearby();
         for (_, dialer) in lock(&self.0.dialers).drain() {
             dialer.abort();
         }
@@ -327,6 +386,7 @@ impl Node {
                     _ => return,
                 };
                 let result = match conn.alpn() {
+                    NEAR_ALPN => node.answer_nearby(&conn).await,
                     PAIR_ALPN => node.answer_pairing(&conn).await,
                     SYNC_ALPN => node.answer_sync(&conn).await,
                     FILE_ALPN => node.answer_files(&conn).await,
@@ -355,8 +415,8 @@ impl Node {
         let name = clean_name(&request.name);
         let (reply, answer) = oneshot::channel();
         self.emit(Event::PairRequest {
-            id,
             name: name.clone(),
+            code: None,
             reply,
         });
         let approved = matches!(timeout(APPROVAL_TIME, answer).await, Ok(Ok(true)));
@@ -493,8 +553,6 @@ impl Node {
         }
         self.0.trust.seen(id, &name, &addr, now())?;
         self.emit(Event::PeersChanged);
-        // With the first device there is someone to read the online copy.
-        self.0.upload.notify_one();
 
         let write = async {
             while let Some(message) = queue.recv().await {
@@ -555,6 +613,8 @@ impl Node {
         }
         self.0.trust.seen(id, &name, &addr, now())?;
         self.emit(Event::PeersChanged);
+        // From now on that device needs the online copy.
+        self.0.upload.notify_one();
         Ok(())
     }
 }
@@ -568,6 +628,7 @@ async fn open_endpoint(config: &Config, trust: &TrustStore) -> Result<Endpoint> 
             .secret_key(config.key.clone())
             .alpns(vec![
                 PAIR_ALPN.to_vec(),
+                NEAR_ALPN.to_vec(),
                 SYNC_ALPN.to_vec(),
                 FILE_ALPN.to_vec(),
             ])
@@ -611,6 +672,11 @@ async fn open_endpoint(config: &Config, trust: &TrustStore) -> Result<Endpoint> 
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("lock poisoned")
+}
+
+/// Off the main threads, because it takes a moment.
+async fn mailbox_of(code: String) -> Result<Owner> {
+    tokio::task::spawn_blocking(move || code::owner(&code)).await?
 }
 
 fn now() -> i64 {

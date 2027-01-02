@@ -11,6 +11,8 @@ use crate::{mailbox::Address, workspace::Workspace};
 
 /// Used once, to introduce two devices.
 pub const PAIR_ALPN: &[u8] = b"portal/pair/1";
+/// Used to pair with a device on the same network by comparing a code.
+pub const NEAR_ALPN: &[u8] = b"portal/near/1";
 /// Used between devices that already trust each other.
 pub const SYNC_ALPN: &[u8] = b"portal/sync/1";
 /// Used for one file transfer between devices that trust each other.

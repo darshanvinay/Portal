@@ -25,13 +25,25 @@ main {
   margin: 0 auto;
   padding: 20px;
   display: grid;
+  /* Without a minimum of 0, one long tab title makes the whole page wider. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 header {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+h1,
+h2,
+h3,
+p,
+small,
+header span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 h1,
@@ -57,7 +69,11 @@ section {
   border-radius: 10px;
   padding: 16px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+}
+section.row {
+  display: flex;
 }
 section.dragging {
   outline: 2px dashed var(--accent);
@@ -67,19 +83,24 @@ section.request {
 }
 .step {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   justify-items: start;
 }
 .step + .step {
   border-top: 1px solid var(--line);
+  margin-top: 12px;
   padding-top: 12px;
 }
-.step > .row {
+.step > .row,
+.step > ul,
+.step > details {
   width: 100%;
 }
 
 .workspace {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .workspace + .workspace {
@@ -87,6 +108,10 @@ section.request {
   padding-top: 12px;
 }
 .titles {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   color: var(--quiet);
   overflow-wrap: anywhere;
 }
@@ -120,6 +145,10 @@ summary {
 }
 summary small {
   display: block;
+}
+.clip small {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 details[open] > summary {
   margin-bottom: 10px;
@@ -263,4 +292,84 @@ button.clip {
 }
 input[type="checkbox"] {
   accent-color: var(--accent);
+}
+
+.code {
+  font-size: 32px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.bullets {
+  list-style: disc;
+  padding-left: 20px;
+}
+.bullets li {
+  display: list-item;
+  padding: 2px 0;
+  border: none;
+}
+.ask {
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+ol.steps {
+  list-style: none;
+  counter-reset: step;
+  padding: 0;
+  gap: 14px;
+}
+.steps > li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px 10px;
+  padding: 0;
+  border: none;
+  color: var(--quiet);
+}
+.steps > li > * {
+  grid-column: 2;
+}
+.steps > li::before {
+  content: counter(step);
+  grid-row: 1;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--quiet);
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+}
+.steps > li.now {
+  color: var(--ink);
+}
+.steps > li.now::before {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.steps > li.done::before {
+  content: "✓";
+  color: var(--good);
+  border-color: var(--good);
+}
+
+/* In a narrow window the button goes below the titles. */
+@media (max-width: 440px) {
+  main {
+    padding: 12px;
+  }
+  .window {
+    flex-wrap: wrap;
+  }
+  .window details {
+    flex-basis: 100%;
+  }
+}
+.wrap button {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

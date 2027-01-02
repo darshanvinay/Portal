@@ -6,12 +6,14 @@ mod commands;
 mod state;
 
 use tauri::{
-    AppHandle, DragDropEvent, Manager, RunEvent, WindowEvent,
+    AppHandle, DragDropEvent, LogicalSize, Manager, RunEvent, WindowEvent,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
 
 use tauri_plugin_autostart::MacosLauncher;
+
+use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 use state::Portal;
 
@@ -28,13 +30,6 @@ fn main() {
         return;
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn,portal_core=info".into()),
-        )
-        .init();
-
     // A named profile runs a separate copy of Portal, for testing on one computer.
     let profile = std::env::var("PORTAL_PROFILE").ok();
     let mut builder = tauri::Builder::default();
@@ -47,6 +42,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![IN_BACKGROUND]),
@@ -55,10 +51,14 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
             commands::create_link,
+            commands::create_code,
             commands::cancel_link,
             commands::copy,
             commands::pair,
             commands::answer_pair_request,
+            commands::start_nearby,
+            commands::stop_nearby,
+            commands::pair_nearby,
             commands::remove_device,
             commands::set_paused,
             commands::clear_history,
@@ -66,7 +66,10 @@ fn main() {
             commands::open_workspace,
             commands::dismiss_workspace,
             commands::set_shares_tabs,
+            commands::set_stores_online,
             commands::open_saved_tabs,
+            commands::open_downloads,
+            commands::report_problem,
             commands::choose_files,
             commands::send_chosen,
             commands::cancel_transfer,
@@ -76,6 +79,8 @@ fn main() {
             commands::set_starts_at_login,
         ])
         .setup(move |app| {
+            keep_log(app.handle());
+            fit_screen(app.handle());
             build_tray(app.handle())?;
             if !std::env::args().any(|a| a == IN_BACKGROUND) {
                 show_window(app.handle());
@@ -89,6 +94,10 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
+                // The window looks again when it is next used.
+                if let Some(node) = &window.state::<Portal>().lock().node {
+                    node.stop_nearby();
+                }
             }
             WindowEvent::Focused(true) => state::refresh_tabs(window.app_handle()),
             WindowEvent::DragDrop(event) => dragged(window.app_handle(), event),
@@ -105,6 +114,48 @@ fn main() {
                 tauri::async_runtime::block_on(state::stop(app));
             }
         });
+}
+
+/// Writes warnings to a file, for when a user reports a problem. It holds
+/// neither copied text nor the addresses of web pages.
+fn keep_log(app: &AppHandle) {
+    let file = app.path().app_log_dir().ok().and_then(|dir| {
+        tracing_appender::rolling::Builder::new()
+            .rotation(tracing_appender::rolling::Rotation::DAILY)
+            .filename_prefix("portal")
+            .filename_suffix("log")
+            .max_log_files(5)
+            .build(dir)
+            .ok()
+    });
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        "warn,iroh::address_lookup=error,portal_core=info,portal_desktop=info".into()
+    });
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer())
+        .with(file.map(|f| fmt::layer().with_ansi(false).with_writer(f)))
+        .init();
+    tracing::info!("Portal {} started", env!("CARGO_PKG_VERSION"));
+}
+
+/// Makes the window shorter on small screens, where its foot would be out of
+/// reach. Windows often enlarges everything, which makes screens smaller still.
+fn fit_screen(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let (Ok(Some(monitor)), Ok(size)) = (window.primary_monitor(), window.outer_size()) else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let room = monitor.work_area().size.to_logical::<f64>(scale);
+    let size = size.to_logical::<f64>(scale);
+    if size.height > room.height {
+        let size = LogicalSize::new(size.width.min(room.width), room.height - 40.0);
+        let _ = window.set_size(size);
+        let _ = window.center();
+    }
 }
 
 fn dragged(app: &AppHandle, event: &DragDropEvent) {

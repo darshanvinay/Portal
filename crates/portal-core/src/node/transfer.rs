@@ -115,7 +115,7 @@ impl Node {
             .into_owned();
         let transfer = self.transfer(true, peer.name.clone(), name, paths.len());
         let node = self.clone();
-        tokio::spawn(async move {
+        self.0.runtime.spawn(async move {
             let conn = Mutex::new(None);
             let work = node.send_all(&peer, &paths, &transfer, &conn);
             node.supervise(id, &transfer, &conn, work).await;
