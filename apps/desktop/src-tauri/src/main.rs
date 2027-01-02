@@ -51,6 +51,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
             commands::create_link,
+            commands::create_code,
             commands::cancel_link,
             commands::copy,
             commands::pair,

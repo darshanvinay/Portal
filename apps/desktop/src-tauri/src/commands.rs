@@ -227,6 +227,11 @@ pub async fn create_link(portal: State<'_, Portal>) -> Reply<String> {
 }
 
 #[tauri::command]
+pub async fn create_code(portal: State<'_, Portal>) -> Reply<String> {
+    node(&portal)?.create_code().await.map_err(show)
+}
+
+#[tauri::command]
 pub fn cancel_link(portal: State<'_, Portal>) -> Reply<()> {
     node(&portal)?.cancel_link();
     Ok(())
@@ -241,9 +246,10 @@ pub async fn copy(text: String) -> Reply<()> {
         .map_err(show)
 }
 
+/// Accepts a code or a link.
 #[tauri::command]
-pub async fn pair(portal: State<'_, Portal>, link: String) -> Reply<String> {
-    node(&portal)?.pair(&link).await.map_err(show)
+pub async fn pair(portal: State<'_, Portal>, text: String) -> Reply<String> {
+    node(&portal)?.pair(&text).await.map_err(show)
 }
 
 /// The pairing screen opened, so find other devices with theirs open.

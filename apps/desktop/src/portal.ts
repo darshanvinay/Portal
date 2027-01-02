@@ -93,9 +93,11 @@ export type Snapshot = {
 export const portal = {
   snapshot: () => invoke<Snapshot>("snapshot"),
   createLink: () => invoke<string>("create_link"),
+  createCode: () => invoke<string>("create_code"),
   cancelLink: () => invoke<void>("cancel_link"),
   copy: (text: string) => invoke<void>("copy", { text }),
-  pair: (link: string) => invoke<string>("pair", { link }),
+  /** Accepts a code or a link. */
+  pair: (text: string) => invoke<string>("pair", { text }),
   /** Makes this device visible to others nearby, and looks for them. */
   startNearby: () => invoke<void>("start_nearby"),
   stopNearby: () => invoke<void>("stop_nearby"),

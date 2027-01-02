@@ -35,7 +35,7 @@ export function PairRequest({ state }: { state: Snapshot }) {
       {request.code ? (
         <p className="code">{request.code}</p>
       ) : (
-        <p>Only if you just used your pairing link on that device.</p>
+        <p>Only if you just used your code or link on that computer.</p>
       )}
       <div>
         <p>Once paired, each of the two computers:</p>

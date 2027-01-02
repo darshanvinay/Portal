@@ -98,6 +98,29 @@ for (const [who, state] of Object.entries(states)) {
   }
 }
 
+test("a code and a link can be shown in a narrow window", async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 480 } });
+  await page.addInitScript(([snapshot, link]) => {
+    const answers = { snapshot, create_code: "K7QM-4XZP", create_link: link, starts_at_login: false };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      invoke: async (command) => answers[command] ?? 1,
+    };
+  }, [empty, `portal://pair/${url}`]);
+  await page.goto(base);
+  await page.click("summary");
+  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+  await page.click("text=Show a code");
+  await page.waitForSelector("text=K7QM-4XZP");
+  assert.ok(await fits());
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
+  await page.click("text=Use a link instead");
+  await page.waitForSelector("text=Copy link");
+  assert.equal(await page.getByText("K7QM-4XZP").count(), 0);
+  assert.ok(await fits());
+  await page.close();
+});
+
 test("the popup in Chrome fits", async () => {
   const prepare = ([name, title]) => {
     const windows = [{ tabs: 4, groups: [title], titles: [title, title] }];
