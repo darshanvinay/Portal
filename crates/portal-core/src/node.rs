@@ -3,6 +3,7 @@
 //! Two paired devices share one connection. The device with the smaller ID
 //! always starts it, so both never call each other at once.
 
+mod nearby;
 mod tabs;
 mod transfer;
 
@@ -23,6 +24,7 @@ use iroh::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
+    runtime::Handle,
     sync::{Notify, mpsc, oneshot},
     task::AbortHandle,
     time::{sleep, timeout},
@@ -31,14 +33,15 @@ use tokio::{
 use crate::{
     mailbox::Server,
     protocol::{
-        FILE_ALPN, MAX_TEXT, Message, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN, clean_name,
-        read_frame, write_frame,
+        FILE_ALPN, MAX_TEXT, Message, NEAR_ALPN, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN,
+        clean_name, read_frame, write_frame,
     },
     ticket::PairingTicket,
     trust::{Peer, SavedTabs, TrustStore},
     workspace::Workspace,
 };
 
+pub use nearby::Nearby;
 pub use transfer::{Transfer, TransferState};
 
 /// How long a pairing link works.
@@ -74,14 +77,18 @@ pub struct Config {
 }
 
 pub enum Event {
-    /// A device used the current pairing link. Reply `true` to trust it.
+    /// A device wants to pair. Reply `true` to trust it.
     PairRequest {
-        id: EndpointId,
         name: String,
+        /// For the user to compare with the one on the other device. Nothing if
+        /// the device used this one's pairing link.
+        code: Option<String>,
         reply: oneshot::Sender<bool>,
     },
     /// A device was added or removed, or went online or offline.
     PeersChanged,
+    /// The list of nearby devices changed.
+    NearbyChanged,
     Clipboard {
         from: String,
         text: String,
@@ -106,11 +113,14 @@ pub struct PeerStatus {
 pub struct Node(Arc<Inner>);
 
 struct Inner {
+    /// Lets the window call in from any thread, also ones that Tokio doesn't run.
+    runtime: Handle,
     endpoint: Endpoint,
     name: String,
     trust: TrustStore,
     events: mpsc::UnboundedSender<Event>,
     offer: Mutex<Option<Offer>>,
+    lookout: Mutex<Option<nearby::Lookout>>,
     sessions: Mutex<HashMap<EndpointId, Session>>,
     dialers: Mutex<HashMap<EndpointId, AbortHandle>>,
     open_tabs: Mutex<tabs::OpenTabs>,
@@ -145,11 +155,13 @@ impl Node {
 
         let (events, receiver) = mpsc::unbounded_channel();
         let node = Self(Arc::new(Inner {
+            runtime: Handle::current(),
             endpoint,
             name: clean_name(&config.name),
             trust,
             events,
             offer: Mutex::default(),
+            lookout: Mutex::default(),
             sessions: Mutex::default(),
             dialers: Mutex::default(),
             open_tabs: Mutex::default(),
@@ -299,6 +311,7 @@ impl Node {
     }
 
     pub async fn shutdown(&self) {
+        self.stop_nearby();
         for (_, dialer) in lock(&self.0.dialers).drain() {
             dialer.abort();
         }
@@ -327,6 +340,7 @@ impl Node {
                     _ => return,
                 };
                 let result = match conn.alpn() {
+                    NEAR_ALPN => node.answer_nearby(&conn).await,
                     PAIR_ALPN => node.answer_pairing(&conn).await,
                     SYNC_ALPN => node.answer_sync(&conn).await,
                     FILE_ALPN => node.answer_files(&conn).await,
@@ -355,8 +369,8 @@ impl Node {
         let name = clean_name(&request.name);
         let (reply, answer) = oneshot::channel();
         self.emit(Event::PairRequest {
-            id,
             name: name.clone(),
+            code: None,
             reply,
         });
         let approved = matches!(timeout(APPROVAL_TIME, answer).await, Ok(Ok(true)));
@@ -493,8 +507,6 @@ impl Node {
         }
         self.0.trust.seen(id, &name, &addr, now())?;
         self.emit(Event::PeersChanged);
-        // With the first device there is someone to read the online copy.
-        self.0.upload.notify_one();
 
         let write = async {
             while let Some(message) = queue.recv().await {
@@ -555,6 +567,8 @@ impl Node {
         }
         self.0.trust.seen(id, &name, &addr, now())?;
         self.emit(Event::PeersChanged);
+        // From now on that device needs the online copy.
+        self.0.upload.notify_one();
         Ok(())
     }
 }
@@ -568,6 +582,7 @@ async fn open_endpoint(config: &Config, trust: &TrustStore) -> Result<Endpoint> 
             .secret_key(config.key.clone())
             .alpns(vec![
                 PAIR_ALPN.to_vec(),
+                NEAR_ALPN.to_vec(),
                 SYNC_ALPN.to_vec(),
                 FILE_ALPN.to_vec(),
             ])

@@ -464,6 +464,9 @@ async fn tabs_arrive_even_if_the_devices_are_never_on_together() {
         Device::with_mailbox("PC", Some(url)).await,
     )
     .await;
+    // Nothing goes online before the user has agreed.
+    assert_eq!(pc.node.stores_online().unwrap(), None);
+    pc.node.set_stores_online(true).unwrap();
     pc.node.share_tabs(page("https://old.example/")).unwrap();
     wait_for_tabs(&mac, Some("https://old.example/")).await;
     mac.node.shutdown().await;
@@ -494,10 +497,18 @@ async fn a_removed_device_can_not_read_the_online_copy() {
     // Another device stays paired, so the PC keeps writing.
     let phone = Device::with_mailbox("Phone", Some(url)).await;
     let (pc, phone) = pair_more(pc, phone).await;
+    pc.node.set_stores_online(true).unwrap();
     pc.node.share_tabs(page("https://before.example/")).unwrap();
     wait_for_tabs(&mac, Some("https://before.example/")).await;
 
-    pc.node.remove(mac.node.id()).unwrap();
+    // The window calls from a thread that Tokio doesn't know.
+    let (node, id) = (pc.node.clone(), mac.node.id());
+    let call = std::thread::spawn(move || {
+        node.start_nearby();
+        node.stop_nearby();
+        node.remove(id)
+    });
+    call.join().unwrap().unwrap();
     mac.wait_until_online(false).await;
     pc.node.share_tabs(page("https://after.example/")).unwrap();
     wait_for_tabs(&phone, Some("https://after.example/")).await;
@@ -511,4 +522,111 @@ async fn pair_more(mut first: Device, second: Device) -> (Device, Device) {
     name.unwrap();
     second.wait_until_online(true).await;
     (first, second)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_online_copy_needs_consent_and_can_be_withdrawn() {
+    let url = mailbox_server::start().await;
+    let (mut mac, mut pc) = pair(
+        Device::with_mailbox("Mac", Some(url.clone())).await,
+        Device::with_mailbox("PC", Some(url)).await,
+    )
+    .await;
+    pc.node.share_tabs(page("https://old.example/")).unwrap();
+    wait_for_tabs(&mac, Some("https://old.example/")).await;
+    mac.node.shutdown().await;
+
+    // Without consent the Mac keeps what it had.
+    pc.node
+        .share_tabs(page("https://private.example/"))
+        .unwrap();
+    pc.node.shutdown().await;
+    mac.restart().await;
+    for _ in 0..20 {
+        mac.node.refresh_tabs();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    wait_for_tabs(&mac, Some("https://old.example/")).await;
+    mac.node.shutdown().await;
+
+    pc.restart().await;
+    pc.node.set_stores_online(true).unwrap();
+    pc.node.share_tabs(page("https://new.example/")).unwrap();
+    pc.node.shutdown().await;
+    mac.restart().await;
+    wait_for_tabs(&mac, Some("https://new.example/")).await;
+    mac.node.shutdown().await;
+
+    // Withdrawing empties the online copy, and nothing else.
+    pc.restart().await;
+    assert_eq!(pc.node.stores_online().unwrap(), Some(true));
+    pc.node.set_stores_online(false).unwrap();
+    pc.node.share_tabs(page("https://secret.example/")).unwrap();
+    pc.node.shutdown().await;
+    mac.restart().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    wait_for_tabs(&mac, Some("https://new.example/")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nearby_devices_pair_only_if_both_users_confirm_the_code() {
+    let (mut mac, mut pc) = (Device::new("Mac").await, Device::new("PC").await);
+    let addr =
+        iroh::EndpointAddr::new(mac.node.id()).with_ip_addr(([127, 0, 0, 1], mac.port).into());
+    pc.node.start_nearby();
+    assert!(
+        pc.node.pair_at(addr.clone()).await.is_err(),
+        "the Mac's pairing screen is closed"
+    );
+    mac.node.start_nearby();
+
+    for (on_mac, on_pc) in [(false, true), (true, false), (true, true)] {
+        let (result, mac_code, pc_code) = tokio::join!(
+            pc.node.pair_at(addr.clone()),
+            compare_code(&mut mac.events, on_mac),
+            compare_code(&mut pc.events, on_pc),
+        );
+        assert_eq!(mac_code, pc_code);
+        assert_eq!(result.is_ok(), on_mac && on_pc);
+        // The Mac may need a moment to be free again.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let expected = usize::from(on_mac && on_pc);
+        assert_eq!(mac.node.peers().unwrap().len(), expected);
+        assert_eq!(pc.node.peers().unwrap().len(), expected);
+    }
+    mac.wait_until_online(true).await;
+}
+
+async fn compare_code(events: &mut UnboundedReceiver<Event>, matches: bool) -> String {
+    loop {
+        if let Event::PairRequest {
+            code: Some(code),
+            reply,
+            ..
+        } = events.recv().await.unwrap()
+        {
+            // The other user may have said no already.
+            let _ = reply.send(matches);
+            return code;
+        }
+    }
+}
+
+/// Needs a network that passes multicast on, which GitHub's computers lack.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real local network"]
+async fn nearby_devices_find_each_other() {
+    let (mac, mut pc) = (Device::new("Mac").await, Device::new("PC").await);
+    mac.node.start_nearby();
+    pc.node.start_nearby();
+    while pc.node.nearby().unwrap().is_empty() {
+        pc.wait(|e| matches!(e, Event::NearbyChanged).then_some(()))
+            .await;
+    }
+    assert_eq!(pc.node.nearby().unwrap()[0].name, "Mac");
+    mac.node.stop_nearby();
+    while !pc.node.nearby().unwrap().is_empty() {
+        pc.wait(|e| matches!(e, Event::NearbyChanged).then_some(()))
+            .await;
+    }
 }

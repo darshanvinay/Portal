@@ -9,6 +9,7 @@
 //! - [`files`]: reading files to send, and saving received ones.
 //! - [`mailbox`]: an encrypted online copy of the open tabs.
 //! - [`clipboard`]: noticing and applying clipboard changes.
+//! - [`updates`]: whether a newer version of Portal is out.
 
 pub mod clipboard;
 pub mod files;
@@ -18,4 +19,5 @@ pub mod node;
 pub mod protocol;
 pub mod ticket;
 pub mod trust;
+pub mod updates;
 pub mod workspace;

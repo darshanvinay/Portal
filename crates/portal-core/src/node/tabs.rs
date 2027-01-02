@@ -7,10 +7,14 @@ use super::*;
 use crate::mailbox::Written;
 
 /// The shortest time between two writes to the mailbox.
-const UPLOAD_EVERY: Duration = Duration::from_secs(10);
-/// How often to look for newer tabs of devices that are offline.
-const DOWNLOAD_EVERY: Duration = Duration::from_secs(60);
-const MAX_UPLOAD_DELAY: Duration = Duration::from_secs(60);
+const UPLOAD_EVERY: Duration = Duration::from_secs(30);
+/// How often to look for newer tabs of devices that are offline. Opening the
+/// window or the popup also looks, so this is only for the first glance. The
+/// server allows a limited number of requests a day for everyone together.
+const DOWNLOAD_EVERY: Duration = Duration::from_secs(30 * 60);
+/// The shortest time between two looks.
+const DOWNLOAD_PAUSE: Duration = Duration::from_secs(5);
+const MAX_UPLOAD_DELAY: Duration = Duration::from_secs(10 * 60);
 
 /// This device's open tabs.
 #[derive(Default)]
@@ -30,6 +34,10 @@ struct OnlineCopy {
     workspace: Option<Workspace>,
     /// Unix seconds.
     changed: i64,
+    /// The user turned off the online copy, and nothing else. The other devices
+    /// keep what they have.
+    #[serde(default)]
+    withdrawn: bool,
 }
 
 impl OpenTabs {
@@ -41,7 +49,7 @@ impl OpenTabs {
 
 impl Node {
     pub(super) fn start_tabs(&self) -> Result<()> {
-        if !self.shares_tabs()? {
+        if !self.shares_tabs()? || self.stores_online()? == Some(false) {
             // Repeats this in case Portal was closed before it could say so.
             lock(&self.0.open_tabs).new_version();
             self.0.upload.notify_one();
@@ -92,6 +100,21 @@ impl Node {
     /// Whether there is a server for the online copy.
     pub fn has_mailbox(&self) -> bool {
         self.0.mailbox.is_some()
+    }
+
+    /// Whether the user wants an online copy of this device's tabs. Nothing if
+    /// they haven't been asked yet, and then there is none.
+    pub fn stores_online(&self) -> Result<Option<bool>> {
+        self.0.trust.stores_online()
+    }
+
+    /// Turning this off also empties the online copy.
+    pub fn set_stores_online(&self, store: bool) -> Result<()> {
+        self.0.trust.set_stores_online(store)?;
+        lock(&self.0.open_tabs).new_version();
+        self.announce_tabs()?;
+        self.0.upload.notify_one();
+        Ok(())
     }
 
     /// Looks for newer tabs now, because the user is about to look at them.
@@ -148,8 +171,9 @@ impl Node {
             let empty = OnlineCopy {
                 workspace: None,
                 changed: now(),
+                withdrawn: false,
             };
-            tokio::spawn(async move {
+            self.0.runtime.spawn(async move {
                 if let Err(e) = server.write(&old, version, &empty).await {
                     tracing::warn!("could not empty the old mailbox: {e:#}");
                 }
@@ -162,7 +186,7 @@ impl Node {
         loop {
             self.0.upload.notified().await;
             let mut delay = UPLOAD_EVERY;
-            while let Err(e) = self.upload(&server).await {
+            while let Err(e) = self.upload(&server, false).await {
                 tracing::info!("could not store the open tabs online: {e:#}");
                 sleep(delay).await;
                 delay = (delay * 2).min(MAX_UPLOAD_DELAY);
@@ -171,20 +195,30 @@ impl Node {
         }
     }
 
-    /// Writes the online copy, unless it is up to date.
-    async fn upload(&self, server: &Server) -> Result<()> {
-        // Without another device, nobody could read it.
-        if self.0.trust.all()?.is_empty() {
+    /// Writes the online copy, unless it is up to date or nobody needs it.
+    async fn upload(&self, server: &Server, closing: bool) -> Result<()> {
+        let Some(stores) = self.stores_online()? else {
+            return Ok(());
+        };
+        let peers = self.0.trust.all()?;
+        let all_online = {
+            let sessions = lock(&self.0.sessions);
+            peers.iter().all(|p| sessions.contains_key(&p.id))
+        };
+        // Connected devices got the tabs already. When closing it is better to
+        // be safe, because a connection can break unnoticed.
+        if peers.is_empty() || (all_online && stores && !closing) {
             return Ok(());
         }
         let owner = self.0.trust.own_mailbox()?;
-        let Some(Message::OpenTabs {
-            workspace,
-            age,
-            version,
-        }) = self.tabs_message()?
-        else {
-            return Ok(());
+        let (workspace, age, version) = match self.tabs_message()? {
+            _ if !stores => (None, 0, lock(&self.0.open_tabs).version),
+            Some(Message::OpenTabs {
+                workspace,
+                age,
+                version,
+            }) => (workspace, age, version),
+            _ => return Ok(()),
         };
         if lock(&self.0.open_tabs).uploaded >= version {
             return Ok(());
@@ -192,6 +226,7 @@ impl Node {
         let copy = OnlineCopy {
             workspace,
             changed: now().saturating_sub_unsigned(age),
+            withdrawn: !stores,
         };
         match server.write(&owner, version, &copy).await? {
             Written::Yes => {
@@ -216,7 +251,7 @@ impl Node {
             task.abort();
         }
         if let Some(server) = &self.0.mailbox {
-            let _ = timeout(Duration::from_secs(3), self.upload(server)).await;
+            let _ = timeout(Duration::from_secs(3), self.upload(server, true)).await;
         }
     }
 
@@ -229,6 +264,7 @@ impl Node {
             if let Err(e) = self.download(&server, everyone).await {
                 tracing::info!("could not look for tabs online: {e:#}");
             }
+            sleep(DOWNLOAD_PAUSE).await;
             everyone = timeout(DOWNLOAD_EVERY, self.0.download.notified())
                 .await
                 .is_ok();
@@ -250,6 +286,9 @@ impl Node {
                     continue;
                 }
             };
+            if copy.withdrawn {
+                continue;
+            }
             if copy.workspace.as_ref().is_some_and(|w| w.check().is_err()) {
                 continue;
             }
