@@ -336,21 +336,30 @@ pub fn register(profile: &str) -> Result<()> {
         let path = data_dir(profile)?.join(file);
         std::fs::write(&path, manifest)?;
         let current_user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-        let (key, _) = current_user.create_subkey(format!(
-            r"Software\Google\Chrome\NativeMessagingHosts\{HOST}"
-        ))?;
-        key.set_value("", &path.as_os_str())?;
+        for browser in [r"Google\Chrome", r"Microsoft\Edge"] {
+            let (key, _) = current_user
+                .create_subkey(format!(r"Software\{browser}\NativeMessagingHosts\{HOST}"))?;
+            key.set_value("", &path.as_os_str())?;
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = profile;
         let config = dirs::config_dir().context("no settings folder")?;
         let browsers: &[&str] = if cfg!(target_os = "macos") {
-            &["Google/Chrome"]
+            &[
+                "Google/Chrome",
+                "BraveSoftware/Brave-Browser",
+                "Microsoft Edge",
+            ]
         } else {
             &["google-chrome", "chromium"]
         };
-        for browser in browsers {
+        for (i, browser) in browsers.iter().enumerate() {
+            // Chrome may be installed later. Others only matter if they're used.
+            if i > 0 && !config.join(browser).exists() {
+                continue;
+            }
             let dir = config.join(browser).join("NativeMessagingHosts");
             std::fs::create_dir_all(&dir)?;
             std::fs::write(dir.join(&file), &manifest)?;
@@ -397,8 +406,11 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
 /// Opens Chrome. Its extension then connects by itself.
 pub fn launch() -> Result<()> {
     let mut command = if cfg!(target_os = "macos") {
+        let browsers = ["Google Chrome", "Brave Browser", "Microsoft Edge"];
+        let installed = |name: &&&str| Path::new(&format!("/Applications/{name}.app")).exists();
+        let browser = browsers.iter().find(installed).unwrap_or(&browsers[0]);
         let mut c = std::process::Command::new("open");
-        c.args(["-a", "Google Chrome"]);
+        c.args(["-a", browser]);
         c
     } else if cfg!(windows) {
         // `start` finds Chrome wherever it is installed.

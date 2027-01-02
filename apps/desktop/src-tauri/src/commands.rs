@@ -5,7 +5,7 @@ use portal_core::{
     node::{Node, TransferState},
 };
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -24,7 +24,11 @@ pub struct Snapshot {
     ready: bool,
     name: String,
     devices: Vec<Device>,
-    pair_request: Option<String>,
+    pair_request: Option<PairRequest>,
+    nearby: Vec<Nearby>,
+    /// A newer version that can be downloaded.
+    update: Option<String>,
+    version: &'static str,
     paused: bool,
     clipboard_error: Option<String>,
     clips: Vec<Clip>,
@@ -32,11 +36,26 @@ pub struct Snapshot {
     chrome_outdated: bool,
     workspaces: Vec<Workspace>,
     shares_tabs: bool,
-    stores_tabs_online: bool,
+    /// Nothing if the user hasn't been asked yet.
+    stores_tabs_online: Option<bool>,
     saved_tabs: Vec<SavedTabs>,
     dragging: bool,
     chosen: Vec<String>,
     transfers: Vec<Transfer>,
+}
+
+#[derive(Serialize)]
+struct PairRequest {
+    name: String,
+    /// To compare with the one on the other device.
+    code: Option<String>,
+}
+
+/// A device on this network whose pairing screen is open too.
+#[derive(Serialize)]
+struct Nearby {
+    id: String,
+    name: String,
 }
 
 /// The tabs that were last open on another device.
@@ -115,14 +134,25 @@ pub fn snapshot(portal: State<'_, Portal>) -> Reply<Snapshot> {
         ready: true,
         name: node.name().into(),
         devices: devices.collect(),
-        pair_request: inner.pair_request.as_ref().map(|r| r.name.clone()),
+        pair_request: inner.pair_request.as_ref().map(|r| PairRequest {
+            name: r.name.clone(),
+            code: r.code.clone(),
+        }),
+        nearby: (node.nearby().map_err(show)?.into_iter())
+            .map(|n| Nearby {
+                id: n.id.to_string(),
+                name: n.name,
+            })
+            .collect(),
+        update: inner.update.clone(),
+        version: env!("CARGO_PKG_VERSION"),
         paused: inner.paused(),
         clipboard_error: inner.clipboard_error.clone(),
         clips: inner.clips.iter().cloned().collect(),
         chrome_connected: inner.chrome_connected(),
         chrome_outdated: inner.chrome_outdated(),
         shares_tabs: node.shares_tabs().map_err(show)?,
-        stores_tabs_online: node.has_mailbox(),
+        stores_tabs_online: node.stores_online().map_err(show)?,
         saved_tabs: (node.saved_tabs().map_err(show)?.into_iter())
             .map(|s| SavedTabs {
                 device: s.peer.to_string(),
@@ -216,6 +246,25 @@ pub async fn pair(portal: State<'_, Portal>, link: String) -> Reply<String> {
     node(&portal)?.pair(&link).await.map_err(show)
 }
 
+/// The pairing screen opened, so find other devices with theirs open.
+#[tauri::command]
+pub async fn start_nearby(portal: State<'_, Portal>) -> Reply<()> {
+    node(&portal)?.start_nearby();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_nearby(portal: State<'_, Portal>) -> Reply<()> {
+    node(&portal)?.stop_nearby();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pair_nearby(portal: State<'_, Portal>, id: String) -> Reply<String> {
+    let id = id.parse().map_err(|_| "unknown device".to_string())?;
+    node(&portal)?.pair_nearby(id).await.map_err(show)
+}
+
 #[tauri::command]
 pub fn answer_pair_request(app: AppHandle, portal: State<'_, Portal>, approve: bool) {
     if let Some(request) = portal.lock().pair_request.take() {
@@ -281,6 +330,42 @@ pub fn set_shares_tabs(app: AppHandle, portal: State<'_, Portal>, share: bool) -
     node(&portal)?.set_shares_tabs(share).map_err(show)?;
     changed(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub fn set_stores_online(app: AppHandle, portal: State<'_, Portal>, store: bool) -> Reply<()> {
+    node(&portal)?.set_stores_online(store).map_err(show)?;
+    changed(&app);
+    Ok(())
+}
+
+/// Opens the page with the newest installers.
+#[tauri::command]
+pub fn open_downloads(app: AppHandle) -> Reply<()> {
+    open_page(&app, "/releases/latest")
+}
+
+/// Opens a form for describing a problem, and shows the log files.
+#[tauri::command]
+pub fn report_problem(app: AppHandle) -> Reply<()> {
+    let logs = app.path().app_log_dir().map_err(|e| e.to_string())?;
+    if let Some(Ok(log)) = std::fs::read_dir(&logs).ok().and_then(|mut d| d.next()) {
+        let _ = app.opener().reveal_item_in_dir(log.path());
+    }
+    let about = format!(
+        "%0A%0APortal%20{}%20on%20{}%20{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    open_page(&app, &format!("/issues/new?body={about}"))
+}
+
+fn open_page(app: &AppHandle, path: &str) -> Reply<()> {
+    let url = format!("https://github.com/darshanvinay/portal{path}");
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 /// Opens tabs that were open on another device: one tab, one window or all.
