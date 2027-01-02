@@ -307,6 +307,30 @@ async fn a_link_works_once_and_only_with_approval() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_short_code_works_once_until_it_is_replaced() {
+    let url = mailbox_server::start().await;
+    let mut mac = Device::with_mailbox("Mac", Some(url.clone())).await;
+    let pc = Device::with_mailbox("PC", Some(url)).await;
+
+    let old = mac.node.create_code().await.unwrap();
+    let code = mac.node.create_code().await.unwrap();
+    for wrong in [old.as_str(), "0000-0000", "https://example.com"] {
+        assert!(pc.node.pair(wrong).await.is_err(), "{wrong}");
+    }
+
+    let typed = code.to_lowercase().replace('-', " ");
+    let (name, ()) = tokio::join!(pc.node.pair(&typed), mac.answer_pairing(true));
+    assert_eq!(name.unwrap(), "Mac");
+    pc.wait_until_online(true).await;
+    // The link is soon gone from the server as well.
+    timeout(Duration::from_secs(20), async {
+        while !format!("{:#}", pc.node.pair(&code).await.unwrap_err()).contains("already used") {}
+    })
+    .await
+    .expect("the used code still leads to a link");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn strangers_and_removed_devices_are_refused() {
     let (mac, pc) = paired().await;
 

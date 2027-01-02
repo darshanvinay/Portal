@@ -31,12 +31,13 @@ use tokio::{
 };
 
 use crate::{
-    mailbox::Server,
+    code,
+    mailbox::{Owner, Server},
     protocol::{
         FILE_ALPN, MAX_TEXT, Message, NEAR_ALPN, PAIR_ALPN, PairRequest, PairResponse, SYNC_ALPN,
         clean_name, read_frame, write_frame,
     },
-    ticket::PairingTicket,
+    ticket::{self, PairingTicket},
     trust::{Peer, SavedTabs, TrustStore},
     workspace::Workspace,
 };
@@ -140,6 +141,8 @@ struct Inner {
 struct Offer {
     secret: [u8; 16],
     expires: Instant,
+    /// Dropping it empties the mailbox that holds the link, if there is one.
+    _posted: Option<oneshot::Sender<()>>,
 }
 
 /// A live connection to a paired device.
@@ -217,6 +220,7 @@ impl Node {
         *lock(&self.0.offer) = Some(Offer {
             secret,
             expires: Instant::now() + LINK_LIFETIME,
+            _posted: None,
         });
         Ok(PairingTicket {
             addr: self.0.endpoint.addr(),
@@ -225,13 +229,55 @@ impl Node {
         .to_link())
     }
 
+    /// Creates a short code that leads to a new pairing link. Any earlier link or
+    /// code stops working.
+    pub async fn create_code(&self) -> Result<String> {
+        let server = self.0.mailbox.clone().context("codes are turned off")?;
+        let code = code::generate()?;
+        let (owner, link) = tokio::join!(mailbox_of(code.clone()), self.create_link());
+        let (owner, link) = (owner?, link?);
+
+        let (posted, done) = oneshot::channel::<()>();
+        if let Some(offer) = lock(&self.0.offer).as_mut() {
+            offer._posted = Some(posted);
+        }
+        let time = now().unsigned_abs();
+        if let Err(e) = server.write(&owner, time, &Some(link)).await {
+            self.cancel_link();
+            return Err(e.context("could not create a code. Check your internet connection"));
+        }
+        tokio::spawn(async move {
+            // Ends early if the link is used, cancelled or replaced.
+            let _ = timeout(LINK_LIFETIME, done).await;
+            if let Err(e) = server.write(&owner, time + 1, &None::<String>).await {
+                tracing::debug!("could not clear a used code: {e:#}");
+            }
+        });
+        Ok(code)
+    }
+
+    /// Pairs with the device that shows `text`, which is a code or a link.
+    /// Returns that device's name once its user has approved.
+    pub async fn pair(&self, text: &str) -> Result<String> {
+        if text.trim_start().starts_with(ticket::PREFIX) {
+            return self.pair_by_link(text).await;
+        }
+        let server = self.0.mailbox.as_ref().context("codes are turned off")?;
+        let owner = mailbox_of(text.into()).await?;
+        let link = server
+            .read::<Option<String>>(&owner.address(), 0)
+            .await
+            .context("could not look up the code. Check your internet connection")?
+            .and_then(|(_, link)| link)
+            .context("that code is wrong, or it has expired or was already used")?;
+        self.pair_by_link(&link).await
+    }
+
     pub fn cancel_link(&self) {
         *lock(&self.0.offer) = None;
     }
 
-    /// Pairs with the device that made `link`. Returns that device's name once
-    /// its user has approved.
-    pub async fn pair(&self, link: &str) -> Result<String> {
+    async fn pair_by_link(&self, link: &str) -> Result<String> {
         let ticket = PairingTicket::from_link(link)?;
         let id = ticket.addr.id;
         ensure!(id != self.id(), "this link was made on this device");
@@ -626,6 +672,11 @@ async fn open_endpoint(config: &Config, trust: &TrustStore) -> Result<Endpoint> 
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("lock poisoned")
+}
+
+/// Off the main threads, because it takes a moment.
+async fn mailbox_of(code: String) -> Result<Owner> {
+    tokio::task::spawn_blocking(move || code::owner(&code)).await?
 }
 
 fn now() -> i64 {

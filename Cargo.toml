@@ -7,3 +7,9 @@ version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
+
+# Slow on purpose, and far slower without optimization.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

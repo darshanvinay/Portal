@@ -3,6 +3,7 @@
 //! - [`identity`]: this device's private key.
 //! - [`trust`]: the devices this one has agreed to talk to.
 //! - [`ticket`]: the pairing link shown to the user.
+//! - [`code`]: a short code to type instead of the link.
 //! - [`protocol`]: the messages devices send each other.
 //! - [`node`]: connections, pairing and online status.
 //! - [`workspace`]: Chrome windows, tabs and groups.
@@ -12,6 +13,7 @@
 //! - [`updates`]: whether a newer version of Portal is out.
 
 pub mod clipboard;
+pub mod code;
 pub mod files;
 pub mod identity;
 pub mod mailbox;
