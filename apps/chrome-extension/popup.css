@@ -12,6 +12,7 @@ body {
   padding: 16px;
 }
 h1 {
+  overflow-wrap: anywhere;
   font-size: 15px;
   margin: 0 0 8px;
 }
@@ -24,9 +25,11 @@ fieldset {
 }
 #devices {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 button {
+  overflow-wrap: anywhere;
   font: inherit;
   padding: 8px 12px;
   border-radius: 7px;
@@ -42,6 +45,8 @@ button {
 }
 #open div {
   display: grid;
+  /* Without a minimum of 0, long titles make the popup scroll sideways. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   max-height: 260px;
   overflow-y: auto;
@@ -50,6 +55,7 @@ button {
   margin-top: 16px;
 }
 button.window {
+  min-width: 0;
   text-align: left;
   background: none;
   border-color: var(--line);
@@ -72,6 +78,7 @@ button:disabled {
   cursor: default;
 }
 p {
+  overflow-wrap: anywhere;
   margin: 12px 0 0;
   color: var(--quiet);
 }
