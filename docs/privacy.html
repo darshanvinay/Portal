@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Portal and your privacy</title>
+    <link rel="icon" href="icon.png" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="brand"><img src="icon.png" alt="" /> <a href="./">Portal</a></div>
+    <h1>Privacy</h1>
+    <p>
+      Portal moves your things between your own computers. It has no accounts, no
+      ads and no usage tracking. Nobody else gets to read what it moves.
+    </p>
+    <p class="quiet">Last changed January 2, 2027, for version 0.5.</p>
+
+    <h2>What your paired computers get</h2>
+    <ul>
+      <li>Text you copy, while sync is on. Portal skips text that a password manager marks as private. It can't recognize a password you copy from somewhere else.</li>
+      <li>The addresses and titles of pages open in a browser that has Portal's extension. Incognito windows are left out. You can turn this off in Settings.</li>
+      <li>Files and tabs you send.</li>
+    </ul>
+    <p>
+      Connections between your computers are encrypted from end to end. Your
+      computers store each other's open tabs without encryption, like a browser's
+      own history. Copied text is kept only in memory, until you quit Portal.
+    </p>
+
+    <h2>What goes online</h2>
+    <ul>
+      <li><b>A copy of your open tabs, only if you agree.</b> It is encrypted on your computer, and only your paired computers have the key. It is stored on Cloudflare. The server can see your IP address, when your tabs change and roughly how much data there is. A copy that hasn't changed for 90 days is deleted. Turning it off in Settings empties it.</li>
+      <li><b>Finding your other computer.</b> Portal uses a public service, <a href="https://www.iroh.computer/">iroh</a>, to connect computers on different networks. It can see your computers' IP addresses. If they can't connect directly, it passes the encrypted data along without being able to read it.</li>
+      <li><b>Looking for new versions.</b> Once a day Portal asks GitHub for the latest version number. GitHub can see your IP address.</li>
+    </ul>
+
+    <h2>On your network</h2>
+    <p>
+      While you're pairing, Portal shows your computer's name to others on the
+      same network. It stops when the pairing screen closes.
+    </p>
+
+    <h2>The browser extension</h2>
+    <p>
+      The extension reads the tabs and tab groups that are open and gives them to
+      the Portal app on the same computer. It doesn't read what is on the pages.
+      This data is used only to show and open your tabs on your own computers. It
+      is never sold, or used for ads.
+    </p>
+
+    <h2>Problem reports</h2>
+    <p>
+      Portal keeps a log of technical problems on your computer, and never sends
+      it. It can contain the names of files that failed to send. If you attach it to a report, the report is public, so
+      have a look at it first.
+    </p>
+
+    <footer>
+      Questions? <a href="https://github.com/darshanvinay/portal/issues">Ask on GitHub</a>.
+    </footer>
+  </body>
+</html>
