@@ -6,11 +6,11 @@ Devices talk to each other directly and every connection is encrypted. There are
 
 ## Status
 
-An early test version. Working today: pairing with a nearby computer or by link, the device list, text clipboard sync, sending files and folders, sending Chrome tabs and tab groups, and opening another device's tabs while it is off.
+An early test version. Working today: pairing with a nearby computer or by a short code, the device list, text clipboard sync, sending files and folders, sending Chrome tabs and tab groups, and opening another device's tabs while it is off.
 
 ## Pairing
 
-Open Portal on both computers while they're on the same network. Each shows the other's name. Choose **Pair** on one, and confirm on both that they show the same code. If a computer doesn't show up, for example on a guest Wi-Fi, use a link instead.
+Open Portal on both computers while they're on the same network. Each shows the other's name. Choose **Pair** on one, and confirm on both that they show the same code. If a computer doesn't show up, for example because it's on another network, choose **Can't see it?** and type the eight-character code that one shows into the other.
 
 ## Sending files
 
