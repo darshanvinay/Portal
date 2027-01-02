@@ -61,8 +61,13 @@ export type Snapshot = {
   ready: boolean;
   name: string;
   devices: Device[];
-  /** The name of a device waiting for approval. */
-  pairRequest: string | null;
+  /** A device waiting for approval, with a code to compare if it is nearby. */
+  pairRequest: { name: string; code: string | null } | null;
+  /** Devices on this network whose pairing screen is open too. */
+  nearby: { id: string; name: string }[];
+  /** A newer version that can be downloaded. */
+  update: string | null;
+  version: string;
   paused: boolean;
   /** Set if clipboard sync is not working. */
   clipboardError: string | null;
@@ -74,8 +79,8 @@ export type Snapshot = {
   workspaces: Workspace[];
   /** Whether the other devices keep a copy of this device's open tabs. */
   sharesTabs: boolean;
-  /** Whether an encrypted copy of them is kept online. */
-  storesTabsOnline: boolean;
+  /** Whether an encrypted copy is kept online, or null before the user decides. */
+  storesTabsOnline: boolean | null;
   savedTabs: SavedTabs[];
   /** Whether files are being held over the window. */
   dragging: boolean;
@@ -91,6 +96,10 @@ export const portal = {
   cancelLink: () => invoke<void>("cancel_link"),
   copy: (text: string) => invoke<void>("copy", { text }),
   pair: (link: string) => invoke<string>("pair", { link }),
+  /** Makes this device visible to others nearby, and looks for them. */
+  startNearby: () => invoke<void>("start_nearby"),
+  stopNearby: () => invoke<void>("stop_nearby"),
+  pairNearby: (id: string) => invoke<string>("pair_nearby", { id }),
   answerPairRequest: (approve: boolean) =>
     invoke<void>("answer_pair_request", { approve }),
   removeDevice: (id: string) => invoke<void>("remove_device", { id }),
@@ -101,6 +110,10 @@ export const portal = {
   dismissWorkspace: (id: number) => invoke<void>("dismiss_workspace", { id }),
   setSharesTabs: (share: boolean) =>
     invoke<void>("set_shares_tabs", { share }),
+  setStoresOnline: (store: boolean) =>
+    invoke<void>("set_stores_online", { store }),
+  openDownloads: () => invoke<void>("open_downloads"),
+  reportProblem: () => invoke<void>("report_problem"),
   /** Opens everything, or only one window, or only one tab of that window. */
   openSavedTabs: (device: string, window?: number, tab?: number) =>
     invoke<void>("open_saved_tabs", { device, window, tab }),

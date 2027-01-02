@@ -2,28 +2,19 @@ import { useState } from "react";
 import { count } from "./format";
 import { portal, type Snapshot, type Workspace } from "./portal";
 
-export function Tabs({ state }: { state: Snapshot }) {
+/** Shown only while the browser still needs something. */
+export function Chrome({ state }: { state: Snapshot }) {
+  if (state.chromeConnected && !state.chromeOutdated) return null;
   return (
     <section>
-      <h2>Chrome tabs</h2>
-      {state.workspaces.map((w) => (
-        <Received key={w.id} workspace={w} />
-      ))}
-      {state.chromeOutdated && (
+      <h2>Your browser</h2>
+      {state.chromeOutdated ? (
         <p>
           Portal's extension in Chrome is out of date. If this stays here, type{" "}
           <b>chrome://extensions</b> in Chrome's address bar, press Enter, and
           click the round arrow on Portal. If that doesn't help, click Remove
           there, then add it again here.
         </p>
-      )}
-      {state.chromeConnected ? (
-        state.workspaces.length === 0 && (
-          <p className="quiet">
-            To send a tab or a window, click the Portal icon in Chrome's
-            toolbar.
-          </p>
-        )
       ) : (
         <ConnectChrome />
       )}
@@ -31,7 +22,8 @@ export function Tabs({ state }: { state: Snapshot }) {
   );
 }
 
-function Received({ workspace: w }: { workspace: Workspace }) {
+/** Tabs that another device sent. */
+export function Received({ workspace: w }: { workspace: Workspace }) {
   const [error, setError] = useState<string | null>(null);
   const open = async () => {
     setError(null);
@@ -46,11 +38,11 @@ function Received({ workspace: w }: { workspace: Workspace }) {
   const shown = w.titles.slice(0, 3).join(", ");
   const more = w.titles.length - 3;
   return (
-    <div className="workspace">
-      <h3>
+    <section className="request">
+      <h2>
         {count(w.tabs, "tab")}
         {w.windows > 1 && ` in ${w.windows} windows`} from {w.from}
-      </h3>
+      </h2>
       {w.groups.length > 0 && <p>Groups: {w.groups.join(", ")}</p>}
       <p className="titles">
         {shown}
@@ -58,7 +50,7 @@ function Received({ workspace: w }: { workspace: Workspace }) {
       </p>
       {w.status.kind === "failed" && <p className="error">{w.status.error}</p>}
       {error && <p className="error">{error}</p>}
-      <div className="row">
+      <div className="row wrap">
         <button className="primary" onClick={open} disabled={busy}>
           {kind === "opening"
             ? "Opening…"
@@ -70,11 +62,11 @@ function Received({ workspace: w }: { workspace: Workspace }) {
         </button>
         <button onClick={() => portal.dismissWorkspace(w.id)}>Dismiss</button>
       </div>
-    </div>
+    </section>
   );
 }
 
-function ConnectChrome() {
+export function ConnectChrome() {
   const [steps, setSteps] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const start = async () => {
@@ -101,6 +93,10 @@ function ConnectChrome() {
             </li>
             <li>Drag the “Portal for Chrome” folder onto that page.</li>
           </ol>
+          <p className="quiet">
+            Developer mode is needed because Portal isn't in the Chrome Web Store.
+            The same steps work in Brave.
+          </p>
           <button className="plain" onClick={start}>
             Show the folder again
           </button>
@@ -108,10 +104,12 @@ function ConnectChrome() {
       ) : (
         <>
           <p className="quiet">
-            Chrome isn't connected. If you've already added Portal to Chrome,
-            open Chrome and wait up to 30 seconds.
+            Portal needs its extension to open and send tabs. If you've already
+            added it, open your browser and wait up to 30 seconds.
           </p>
-          <button onClick={start}>Add Portal to Chrome</button>
+          <button className="primary" onClick={start}>
+            Add Portal to Chrome
+          </button>
         </>
       )}
       {error && <p className="error">{error}</p>}
