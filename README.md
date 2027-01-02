@@ -72,3 +72,7 @@ To use your own, put its address in `MAILBOX` in `apps/desktop/src-tauri/src/sta
 | `apps/mailbox` | The Cloudflare Worker that holds encrypted copies of open tabs |
 | `apps/desktop/src` | The window, in React |
 | `apps/desktop/src-tauri` | The app that joins the two |
+
+## License
+
+Portal is free and open source under the [MIT license](LICENSE).
